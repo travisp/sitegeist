@@ -19,6 +19,7 @@
 
 ### Changed
 
+- Upgraded the Pi runtime packages (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, and `@earendil-works/pi-schema`) to 1.7.0, migrated tool schemas from TypeBox to `@earendil-works/pi-schema`, and refreshed default model IDs for the updated catalog while keeping `@earendil-works/pi-web-ui` on 0.75.3.
 - Simplified browser script execution and frame handling; removed unused execution bookkeeping, wrapper options, and compatibility paths.
 - New artifacts no longer automatically cover the conversation. The artifact list and tool results offer Open in tab; sidebar previews remain available on demand.
 - Separated artifact rendering, snapshot-only HTML access, live connections, and reading-position restoration; consolidated file errors and replayed saved artifacts in a single pass.

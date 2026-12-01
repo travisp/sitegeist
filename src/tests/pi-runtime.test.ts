@@ -7,9 +7,9 @@ import {
 	type Message,
 	type SystemMessage,
 	type TranscriptContext,
-	Type,
 } from "@earendil-works/pi-ai";
 import { getModel, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { obj, str } from "@earendil-works/pi-schema";
 import { AgentInterface, createStreamFn, type MessageEditor, setAppStorage } from "@earendil-works/pi-web-ui";
 import { LitElement } from "lit";
 import { browserMessageTransformer } from "../messages/message-transformer.js";
@@ -34,7 +34,7 @@ const system: SystemMessage = { role: "system", content: "Browser test instructi
 const storage = new SitegeistAppStorage();
 setAppStorage(storage);
 const streamFn = createStreamFn(async () => undefined);
-const echoSchema = Type.Object({ text: Type.String() });
+const echoSchema = obj({ text: str() });
 const echoTool: AgentTool<typeof echoSchema, { echoed: string }> = {
 	name: "echo",
 	label: "Echo",

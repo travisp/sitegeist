@@ -17,6 +17,7 @@ const OAUTH_PROVIDERS: OAuthProviderId[] = ["anthropic", "openai-codex", "github
 // Providers to hide from the API key list (OAuth-only or irrelevant for browser use)
 const HIDDEN_PROVIDERS = new Set([
 	"amazon-bedrock",
+	"azure",
 	"azure-openai-responses",
 	"github-copilot",
 	"google-antigravity",

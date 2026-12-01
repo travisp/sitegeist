@@ -7,14 +7,8 @@ import {
 	runAgentLoop,
 	type StreamFn,
 } from "@earendil-works/pi-agent-core";
-import {
-	type Api,
-	type AssistantMessage,
-	type Model,
-	type Static,
-	type ToolResultMessage,
-	Type,
-} from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
+import { obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderCollapsibleHeader,
@@ -59,16 +53,16 @@ Return concise markdown with these sections:
 - Do not click
 - Uncertain / needs narrow check`;
 
-const pageResearchSchema = Type.Object({
-	question: Type.String({
+const pageResearchSchema = obj({
+	question: str({
 		description:
 			"Specific question about page mechanics, e.g. 'How do I select recipients and apply the SUBSCRIBED template? Include verification steps and what not to click.'",
 	}),
 });
 
-const inspectPageSchema = Type.Object({
-	query: Type.Optional(
-		Type.String({
+const inspectPageSchema = obj({
+	query: opt(
+		str({
 			description:
 				"Optional text to focus the inspection around, such as a button label, field label, or dialog title.",
 		}),

@@ -5,10 +5,10 @@ import {
 	getCurrentSystemPrompt,
 	getCurrentTools,
 	type TranscriptContext,
-	Type,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { obj } from "@earendil-works/pi-schema";
 import { createStreamFn, SandboxIframe } from "@earendil-works/pi-web-ui";
 import {
 	ConversationCompaction,
@@ -40,7 +40,7 @@ import { assert, type BrowserTest, equal } from "./test-utils.js";
 export const workflowTests: BrowserTest[] = [];
 const test = (name: string, run: () => Promise<void>) => workflowTests.push({ name, run });
 const streamFn = createStreamFn(async () => undefined);
-const schema = Type.Object({});
+const schema = obj({});
 const tool: AgentTool<typeof schema, undefined> = {
 	name: "inspect",
 	label: "Inspect",

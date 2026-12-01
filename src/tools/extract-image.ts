@@ -1,12 +1,6 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import {
-	type ImageContent,
-	type Static,
-	StringEnum,
-	type TextContent,
-	type ToolResultMessage,
-	Type,
-} from "@earendil-works/pi-ai";
+import { type ImageContent, StringEnum, type TextContent, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderHeader,
@@ -23,16 +17,12 @@ Modes:
 - selector: Extract an image matching a CSS selector (e.g. "img.hero", "#logo", "img:nth-child(2)")
 - screenshot: Capture the visible area of the current tab`;
 
-const extractImageSchema = Type.Object({
+const extractImageSchema = obj({
 	mode: StringEnum(["selector", "screenshot"], {
 		description: "How to extract: 'selector' for a specific image, 'screenshot' for visible tab",
 	}),
-	selector: Type.Optional(
-		Type.String({ description: "CSS selector for the image element (required for 'selector' mode)" }),
-	),
-	maxWidth: Type.Optional(
-		Type.Number({ description: "Max width to resize image to (default 800). Reduces token usage." }),
-	),
+	selector: opt(str({ description: "CSS selector for the image element (required for 'selector' mode)" })),
+	maxWidth: opt(num({ description: "Max width to resize image to (default 800). Reduces token usage." })),
 });
 
 type ExtractImageParams = Static<typeof extractImageSchema>;

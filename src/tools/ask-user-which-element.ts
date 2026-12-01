@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderCollapsibleHeader,
@@ -19,9 +20,9 @@ import "../utils/i18n-extension.js";
 // TYPES
 // ============================================================================
 
-const selectElementSchema = Type.Object({
-	message: Type.Optional(
-		Type.String({
+const selectElementSchema = obj({
+	message: opt(
+		str({
 			description:
 				"Optional message to show the user while they select the element (e.g., 'Please click the table you want to extract')",
 		}),

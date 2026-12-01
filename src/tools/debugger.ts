@@ -1,12 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import {
-	type JsonObject,
-	type JsonRepresentation,
-	type Static,
-	StringEnum,
-	type ToolResultMessage,
-	Type,
-} from "@earendil-works/pi-ai";
+import { type JsonObject, type JsonRepresentation, StringEnum, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderCollapsibleHeader,
@@ -23,12 +17,12 @@ import { browserTarget } from "./browser-target.js";
 // TYPES
 // ============================================================================
 
-const debuggerSchema = Type.Object({
+const debuggerSchema = obj({
 	action: StringEnum(["eval", "cookies"], {
 		description: "Action to perform",
 	}),
-	code: Type.Optional(
-		Type.String({
+	code: opt(
+		str({
 			description: "JavaScript code to execute in MAIN world context (required for eval action)",
 		}),
 	),

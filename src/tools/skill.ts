@@ -1,6 +1,7 @@
 import "@mariozechner/mini-lit/dist/MarkdownBlock.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, StringEnum, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import { StringEnum, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { arr, bool, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderCollapsibleHeader,
@@ -106,90 +107,90 @@ async function validateJavaScriptSyntax(code: string): Promise<{ valid: boolean;
 	}
 }
 
-// IMPORTANT: Use StringEnum for Google API compatibility (NOT Type.Union!)
-const skillParamsSchema = Type.Object({
+// IMPORTANT: Use StringEnum for Google API compatibility (NOT union!)
+const skillParamsSchema = obj({
 	action: StringEnum(["get", "list", "create", "rewrite", "update", "delete"], {
 		description: "Action to perform",
 	}),
-	name: Type.Optional(Type.String({ description: "Skill name (required for get/rewrite/update/delete)" })),
-	url: Type.Optional(
-		Type.String({
+	name: opt(str({ description: "Skill name (required for get/rewrite/update/delete)" })),
+	url: opt(
+		str({
 			description: "URL to filter skills by domain (optional for list action, defaults to current tab URL)",
 		}),
 	),
-	includeLibraryCode: Type.Optional(
-		Type.Boolean({
+	includeLibraryCode: opt(
+		bool({
 			description:
 				"Use with 'get' action to include full library code in output (only necessary if you want to make changes to the library code of a skill)",
 		}),
 	),
-	data: Type.Optional(
-		Type.Object({
-			name: Type.String({ description: "Unique skill name" }),
-			domainPatterns: Type.Array(Type.String(), {
+	data: opt(
+		obj({
+			name: str({ description: "Unique skill name" }),
+			domainPatterns: arr(str(), {
 				description:
 					"Array of glob patterns (e.g., ['youtube.com', 'youtu.be'] or ['github.com', 'github.com/*/issues']). Include short URLs and domain variations!",
 			}),
-			shortDescription: Type.String({
+			shortDescription: str({
 				description: "Brief one-line plain text description",
 			}),
-			description: Type.String({
+			description: str({
 				description: "Full markdown description (include gotchas/limitations, use markdown formatting)",
 			}),
-			examples: Type.String({
+			examples: str({
 				description: "Plain JavaScript code examples (will be rendered in code block)",
 			}),
-			library: Type.String({ description: "JavaScript code to inject" }),
+			library: str({ description: "JavaScript code to inject" }),
 		}),
 	),
-	updates: Type.Optional(
-		Type.Object({
-			name: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+	updates: opt(
+		obj({
+			name: opt(
+				obj({
+					old_string: str({
 						description: "String to find in skill name",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
-			shortDescription: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+			shortDescription: opt(
+				obj({
+					old_string: str({
 						description: "String to find in short description",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
-			domainPatterns: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+			domainPatterns: opt(
+				obj({
+					old_string: str({
 						description: "String to find in domain patterns (searches across all patterns)",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
-			library: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+			library: opt(
+				obj({
+					old_string: str({
 						description: "String to find in library code",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
-			description: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+			description: opt(
+				obj({
+					old_string: str({
 						description: "String to find in description",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
-			examples: Type.Optional(
-				Type.Object({
-					old_string: Type.String({
+			examples: opt(
+				obj({
+					old_string: str({
 						description: "String to find in examples",
 					}),
-					new_string: Type.String({ description: "String to replace it with" }),
+					new_string: str({ description: "String to replace it with" }),
 				}),
 			),
 		}),

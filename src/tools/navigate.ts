@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { bool, num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import { registerToolRenderer, type ToolRenderer, type ToolRenderResult } from "@earendil-works/pi-web-ui";
 import { i18n, icon } from "@mariozechner/mini-lit";
 import { html } from "lit";
@@ -25,12 +26,12 @@ export function isToolNavigating(): boolean {
 // TYPES
 // ============================================================================
 
-const navigateSchema = Type.Object({
-	url: Type.Optional(Type.String({ description: "URL to navigate to (in current tab or new tab if newTab is true)" })),
-	newTab: Type.Optional(Type.Boolean({ description: "Set to true to open URL in a new tab instead of current tab" })),
-	listTabs: Type.Optional(Type.Boolean({ description: "Set to true to list tabs in the working window" })),
-	switchToTab: Type.Optional(
-		Type.Number({
+const navigateSchema = obj({
+	url: opt(str({ description: "URL to navigate to (in current tab or new tab if newTab is true)" })),
+	newTab: opt(bool({ description: "Set to true to open URL in a new tab instead of current tab" })),
+	listTabs: opt(bool({ description: "Set to true to list tabs in the working window" })),
+	switchToTab: opt(
+		num({
 			description:
 				"Tab ID in the working window (get IDs from listTabs); selects the tab without focusing the window",
 		}),

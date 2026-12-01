@@ -1,5 +1,6 @@
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	registerToolRenderer,
 	renderCollapsibleHeader,
@@ -16,25 +17,25 @@ const MAX_LIMIT_CHARS = 20_000;
 const SEARCH_SNIPPET_RADIUS_CHARS = 500;
 const RAW_OUTPUT_TOOL_NAMES = new Set(["repl", "research_page"]);
 
-const readRawToolResultSchema = Type.Object({
-	toolCallId: Type.Optional(
-		Type.String({
+const readRawToolResultSchema = obj({
+	toolCallId: opt(
+		str({
 			description: "Tool call id to read. If omitted, reads the most recent raw tool output.",
 		}),
 	),
-	query: Type.Optional(
-		Type.String({
+	query: opt(
+		str({
 			description:
 				"Optional case-insensitive literal search query. If omitted, returns a slice by offset and limit.",
 		}),
 	),
-	offset: Type.Optional(
-		Type.Number({
+	offset: opt(
+		num({
 			description: "Character offset for slice mode, or starting offset for search mode. Defaults to 0.",
 		}),
 	),
-	limit: Type.Optional(
-		Type.Number({
+	limit: opt(
+		num({
 			description: "Maximum characters to return. Defaults to 10000 and is capped at 20000.",
 		}),
 	),

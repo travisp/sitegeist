@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { obj, type Static, str } from "@earendil-works/pi-schema";
 import {
 	type Attachment,
 	registerToolRenderer,
@@ -178,12 +179,12 @@ export type ReplToolResult = {
 	rawOutput?: string;
 };
 
-const replSchema = Type.Object({
-	title: Type.String({
+const replSchema = obj({
+	title: str({
 		description:
 			"Brief title describing what the code snippet tries to achieve in active form, e.g. 'Calculating sum'",
 	}),
-	code: Type.String({ description: "JavaScript code to execute" }),
+	code: str({ description: "JavaScript code to execute" }),
 });
 
 export type ReplParams = Static<typeof replSchema>;

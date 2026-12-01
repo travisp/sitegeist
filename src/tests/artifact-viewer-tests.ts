@@ -2,7 +2,13 @@ import { ArtifactElement, HtmlArtifact, SandboxIframe, type SandboxRuntimeProvid
 import { LitElement } from "lit";
 import { utils, write } from "xlsx";
 import { ArtifactViewer } from "../artifacts/ArtifactViewer.js";
-import { type ArtifactSnapshot, type ArtifactViewerMessage, artifactChannelName } from "../artifacts/protocol.js";
+import {
+	type ArtifactSnapshot,
+	type ArtifactViewerMessage,
+	artifactChannelName,
+	isArtifactViewerUrl,
+	snapshotFromMessages,
+} from "../artifacts/protocol.js";
 import { SnapshotArtifactsProvider } from "../artifacts/SnapshotArtifactsProvider.js";
 import { ArtifactViewerConnection } from "../artifacts/viewer-connection.js";
 import { assert, type BrowserTest, equal } from "./test-utils.js";
@@ -32,25 +38,149 @@ export const artifactViewerTests: BrowserTest[] = [
 	{
 		name: "HTML snapshot runtime reads text and JSON in viewers and downloaded apps",
 		async run() {
-			const fields = ["artifacts", "listArtifacts", "getArtifact"];
+			const fields = ["artifacts", "listArtifacts", "getArtifact", "createOrUpdateArtifact", "deleteArtifact"];
 			const descriptors = fields.map((field) => [field, Object.getOwnPropertyDescriptor(window, field)] as const);
-			const provider = new SnapshotArtifactsProvider({ "notes.txt": "", "data.json": '{"value":2}' });
+			const protoMap: Record<string, string> = Object.create(null);
+			protoMap["notes.txt"] = "";
+			protoMap["data.json"] = '{"value":2}';
+			Object.defineProperty(protoMap, "__proto__", {
+				value: "proto-content",
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+			const provider = new SnapshotArtifactsProvider(protoMap);
 			const runtime = window as unknown as {
 				listArtifacts: () => Promise<string[]>;
 				getArtifact: (filename: string) => Promise<unknown>;
+				createOrUpdateArtifact: (filename: string, content: string) => Promise<unknown>;
 			};
 			try {
 				Object.assign(window, provider.getData());
 				// Execute the same stringified function the sandbox injects into previews and downloads.
 				new Function(`(${provider.getRuntime().toString()})("snapshot-test")`)();
-				equal(await runtime.listArtifacts(), ["notes.txt", "data.json"], "snapshot files listed");
+				equal(await runtime.listArtifacts(), ["notes.txt", "data.json", "__proto__"], "snapshot files listed");
 				equal(await runtime.getArtifact("notes.txt"), "", "empty text content retained");
 				equal(await runtime.getArtifact("data.json"), { value: 2 }, "JSON content parsed");
+				equal(await runtime.getArtifact("__proto__"), "proto-content", "__proto__ own property preserved");
+				let writeError: unknown;
+				try {
+					await runtime.createOrUpdateArtifact("notes.txt", "changed");
+				} catch (error) {
+					writeError = error;
+				}
+				assert(String(writeError).includes("read-only"), "read-only write helper rejects clearly");
 			} finally {
 				for (const [field, descriptor] of descriptors) {
 					if (descriptor) Object.defineProperty(window, field, descriptor);
 					else Reflect.deleteProperty(window, field);
 				}
+			}
+		},
+	},
+	{
+		name: "artifact protocol blocks URL normalization bypasses and preserves dollar replacement patterns",
+		async run() {
+			const originalChrome = globalThis.chrome;
+			Object.defineProperty(globalThis, "chrome", {
+				configurable: true,
+				value: {
+					runtime: {
+						getURL: (path: string) => `chrome-extension://abcdefghijklmnop/${path}`,
+					},
+				},
+			});
+			try {
+				assert(isArtifactViewerUrl("chrome-extension://abcdefghijklmnop/artifact.html?session=1"), "canonical URL");
+				assert(
+					isArtifactViewerUrl("CHROME-EXTENSION://abcdefghijklmnop/artifact.html"),
+					"uppercase scheme blocked",
+				);
+				assert(
+					isArtifactViewerUrl("chrome-extension://abcdefghijklmnop/./artifact.html"),
+					"dot-segment path blocked",
+				);
+				assert(
+					isArtifactViewerUrl(" chrome-extension://abcdefghijklmnop/x/../artifact.html"),
+					"leading whitespace and parent segment blocked",
+				);
+				assert(!isArtifactViewerUrl("https://example.com/artifact.html"), "normal web URL allowed");
+
+				const snap = snapshotFromMessages([
+					{
+						role: "assistant",
+						content: [
+							{
+								type: "toolCall",
+								id: "c1",
+								name: "artifacts",
+								arguments: { command: "create", filename: "code.js", content: "const x = OLD;" },
+							},
+							{
+								type: "toolCall",
+								id: "c2",
+								name: "artifacts",
+								arguments: {
+									command: "update",
+									filename: "code.js",
+									old_str: "OLD",
+									new_str: '"$$100 $& $\'"',
+								},
+							},
+						],
+						api: "anthropic-messages",
+						provider: "anthropic",
+						model: "test",
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "toolUse",
+						timestamp: 1,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "c1",
+						toolName: "artifacts",
+						content: [{ type: "text", text: "Created" }],
+						isError: false,
+						timestamp: 2,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "c2",
+						toolName: "artifacts",
+						content: [{ type: "text", text: "Updated" }],
+						isError: false,
+						timestamp: 3,
+					},
+				]);
+				equal(snap.artifacts["code.js"], 'const x = "$$100 $& $\'";', "dollar patterns preserved literally");
+			} finally {
+				Object.defineProperty(globalThis, "chrome", { configurable: true, value: originalChrome });
+			}
+		},
+	},
+	{
+		name: "extensionless artifact filenames use generic renderer instead of matching their name as an extension",
+		async run() {
+			const viewer = new ArtifactViewer();
+			viewer.filename = "html";
+			document.body.append(viewer);
+			try {
+				viewer.applySnapshot(snapshot({ html: "YQ==" }));
+				await settle(viewer);
+				assert(viewer.querySelector("generic-artifact"), "extensionless 'html' mounts generic-artifact");
+				assert(
+					!viewer.querySelector("sitegeist-viewer-html-artifact"),
+					"extensionless 'html' does not execute HTML",
+				);
+			} finally {
+				viewer.remove();
 			}
 		},
 	},

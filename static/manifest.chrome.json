@@ -41,19 +41,8 @@
 	],
 	"host_permissions": [
 		"http://*/*",
-		"https://*/*",
-		"http://localhost/*",
-		"http://127.0.0.1/*"
+		"https://*/*"
 	],
-	"declarative_net_request": {
-		"rule_resources": [
-			{
-				"id": "cors_rules",
-				"enabled": true,
-				"path": "cors-rules.json"
-			}
-		]
-	},
 	"sandbox": {
 		"pages": ["sandbox.html"]
 	},

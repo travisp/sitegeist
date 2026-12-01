@@ -73,6 +73,10 @@ export class SkillsTab extends SettingsTab {
 
 	async saveEdit() {
 		if (!this.editingSkill) return;
+		if (this.editingSkill.domainPatterns.length === 0) {
+			Toast.error("At least one domain pattern is required");
+			return;
+		}
 		const storage = getSitegeistStorage();
 		const toSave: Skill = {
 			...this.editingSkill,
@@ -185,10 +189,11 @@ export class SkillsTab extends SettingsTab {
 	}
 
 	renderSkillInfo(skill: Skill) {
+		const primaryPattern = skill.domainPatterns[0];
 		return html`
 			<div class="border border-border rounded-lg p-4 bg-card">
 				<div class="flex items-start gap-3">
-					<img src=${getFaviconUrl(skill.domainPatterns[0])} width="24" height="24" alt="" class="rounded mt-1" />
+					${primaryPattern ? html`<img src=${getFaviconUrl(primaryPattern)} width="24" height="24" alt="" class="rounded mt-1" />` : ""}
 					<div class="flex-1 space-y-2">
 						<h3 class="font-semibold text-foreground">${skill.name}</h3>
 						<div class="text-xs text-muted-foreground font-mono">

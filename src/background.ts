@@ -1,11 +1,59 @@
 import { SessionLocks } from "./background/session-locks.js";
 import type { SidepanelRequest } from "./utils/sidepanel-protocol.js";
 
+const CORS_TARGET_URL_FILTERS = [
+	"||auth.openai.com",
+	"||platform.claude.com",
+	"||api.anthropic.com",
+	"||github.com/login/",
+	"||api.z.ai",
+] as const;
+
+// Scope CORS relaxation strictly to requests initiated by this extension so normal browsing is unaffected.
+async function syncExtensionCorsRules(): Promise<void> {
+	if (!chrome.declarativeNetRequest?.updateDynamicRules) return;
+	const extensionOriginDomain = chrome.runtime.id;
+	if (!extensionOriginDomain) return;
+
+	const rules: chrome.declarativeNetRequest.Rule[] = CORS_TARGET_URL_FILTERS.map((urlFilter, index) => ({
+		id: index + 1,
+		priority: 1,
+		action: {
+			type: "modifyHeaders",
+			responseHeaders: [
+				{ header: "Access-Control-Allow-Origin", operation: "set", value: "*" },
+				{ header: "Access-Control-Allow-Methods", operation: "set", value: "GET, POST, OPTIONS" },
+				{ header: "Access-Control-Allow-Headers", operation: "set", value: "*" },
+				{ header: "Access-Control-Max-Age", operation: "set", value: "86400" },
+			],
+		},
+		condition: {
+			urlFilter,
+			initiatorDomains: [extensionOriginDomain],
+			resourceTypes: ["xmlhttprequest", "other"],
+		},
+	}));
+
+	await chrome.declarativeNetRequest.updateDynamicRules({
+		removeRuleIds: rules.map((rule) => rule.id),
+		addRules: rules,
+	});
+}
+
+const reportError = (error: unknown) => console.error("[Background] Error:", error);
+void syncExtensionCorsRules().catch(reportError);
+chrome.runtime.onInstalled.addListener(() => {
+	void syncExtensionCorsRules().catch(reportError);
+});
+chrome.runtime.onStartup.addListener(() => {
+	void syncExtensionCorsRules().catch(reportError);
+});
+
 // Called when Sitegeist icon is clicked - opens sidepanel for current tab
 chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {
 	const tabId = tab?.id;
 	if (tabId && chrome.sidePanel.open) {
-		chrome.sidePanel.open({ tabId });
+		void chrome.sidePanel.open({ tabId }).catch(reportError);
 	}
 });
 
@@ -14,10 +62,13 @@ console.log("[Background] onUserScriptMessage available:", !!chrome.runtime.onUs
 if (chrome.runtime.onUserScriptMessage) {
 	chrome.runtime.onUserScriptMessage.addListener((message, sender, sendResponse) => {
 		console.log("[Background] Received userScript message:", message, "from:", sender);
-		if (message.type === "abort-repl") {
+		if (message && typeof message === "object" && message.type === "abort-repl") {
 			// Only the sidebar owning this overlay run will handle the abort.
 			console.log("[Background] Relaying abort-repl to sidepanels");
-			chrome.runtime.sendMessage(message);
+			const runId = typeof message.runId === "string" ? message.runId : undefined;
+			void chrome.runtime.sendMessage({ type: "abort-repl", runId }).catch(() => {
+				// No sidepanel listener may be open to receive the relay.
+			});
 			sendResponse({ success: true });
 			return true;
 		}
@@ -44,7 +95,6 @@ const sessions = new SessionLocks({
 		});
 	},
 });
-const reportError = (error: unknown) => console.error("[Background] Session ownership failed:", error);
 void sessions.ready.catch(reportError);
 
 chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
@@ -56,7 +106,14 @@ chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
 		void sessions
 			.handleRequest(port, message)
 			.then((response) => port.postMessage(response))
-			.catch(reportError);
+			.catch((error) => {
+				reportError(error);
+				try {
+					port.disconnect();
+				} catch {
+					// Already disconnected
+				}
+			});
 	});
 	port.onDisconnect.addListener(() => {
 		void sessions.disconnect(port).catch(reportError);
@@ -76,9 +133,11 @@ chrome.commands.onCommand.addListener((command: string, sender?: chrome.tabs.Tab
 		return;
 	}
 	if (sessions.isOpen(windowId)) {
-		void chrome.sidePanel.close({ windowId }).catch(reportError);
-		void sessions.closeWindow(windowId).catch(reportError);
+		void chrome.sidePanel
+			.close({ windowId })
+			.then(() => sessions.closeWindow(windowId))
+			.catch(reportError);
 	} else {
-		void chrome.sidePanel.open({ windowId });
+		void chrome.sidePanel.open({ windowId }).catch(reportError);
 	}
 });

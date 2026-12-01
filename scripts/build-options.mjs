@@ -17,18 +17,52 @@ const piWebUiCompatPlugin = {
 			});
 		});
 		// Sandboxed HTML may open websites, never privileged extension pages or executable URL schemes.
+		// Also track and remove window message listeners when the sandbox reloads or disconnects.
 		build.onLoad({ filter: /\/SandboxedIframe\.js$/ }, async (args) => {
 			if (!args.path.includes("/@earendil-works/pi-web-ui/dist/")) return;
-			const source = await readFile(args.path, "utf8");
+			let source = await readFile(args.path, "utf8");
 			const condition = 'e.data.type === "open-external-url" && e.source === this.iframe?.contentWindow';
 			if (source.split(condition).length !== 3) {
 				throw new Error(`Expected two sandbox URL handlers in ${args.path}; review the pinned web UI adaptation`);
 			}
+			source = source.replaceAll(
+				condition,
+				`${condition} && typeof e.data.url === "string" && /^https?:\\/\\//i.test(e.data.url)`,
+			);
+			const disconnectRemove = "        this.iframe?.remove();\n    }\n    /**";
+			if (source.split(disconnectRemove).length !== 2) {
+				throw new Error(`Expected disconnectedCallback in ${args.path}; review the pinned web UI adaptation`);
+			}
+			source = source.replace(
+				disconnectRemove,
+				"        this._sitegeistCleanupListeners?.();\n        this._sitegeistCleanupListeners = undefined;\n        this.iframe?.remove();\n    }\n    /**",
+			);
+			const sandboxUrlAttach =
+				'        window.addEventListener("message", readyHandler);\n        window.addEventListener("message", errorHandler);';
+			if (source.split(sandboxUrlAttach).length !== 2) {
+				throw new Error(
+					`Expected loadViaSandboxUrl listeners in ${args.path}; review the pinned web UI adaptation`,
+				);
+			}
+			source = source.replace(
+				'        window.addEventListener("message", externalUrlHandler);\n        // Listen for sandbox-ready',
+				'        this._sitegeistCleanupListeners?.();\n        window.addEventListener("message", externalUrlHandler);\n        // Listen for sandbox-ready',
+			);
+			source = source.replace(
+				sandboxUrlAttach,
+				`${sandboxUrlAttach}\n        this._sitegeistCleanupListeners = () => {\n            window.removeEventListener("message", externalUrlHandler);\n            window.removeEventListener("message", readyHandler);\n            window.removeEventListener("message", errorHandler);\n        };`,
+			);
+			const srcdocAttach =
+				'        window.addEventListener("message", externalUrlHandler);\n        this.appendChild(this.iframe);';
+			if (source.split(srcdocAttach).length !== 2) {
+				throw new Error(`Expected loadViaSrcdoc listener in ${args.path}; review the pinned web UI adaptation`);
+			}
+			source = source.replace(
+				srcdocAttach,
+				'        this._sitegeistCleanupListeners?.();\n        window.addEventListener("message", externalUrlHandler);\n        this._sitegeistCleanupListeners = () => {\n            window.removeEventListener("message", externalUrlHandler);\n        };\n        this.appendChild(this.iframe);',
+			);
 			return {
-				contents: source.replaceAll(
-					condition,
-					`${condition} && typeof e.data.url === "string" && /^https?:\\/\\//i.test(e.data.url)`,
-				),
+				contents: source,
 				loader: "js",
 			};
 		});

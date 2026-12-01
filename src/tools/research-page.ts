@@ -132,6 +132,9 @@ function collectPageSnapshot(query?: string): PageSnapshot {
 		if (element.id) return `#${CSS.escape(element.id)}`;
 
 		const parts: string[] = [];
+		const escapeAttrValue = (value: string) =>
+			value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\d ").replace(/\n/g, "\\a ");
+
 		let current: Element | null = element;
 		while (current && current !== document.body && parts.length < 4) {
 			let part = current.tagName.toLowerCase();
@@ -140,11 +143,11 @@ function collectPageSnapshot(query?: string): PageSnapshot {
 			const type = current.getAttribute("type");
 
 			if (name) {
-				part += `[name="${name.replace(/"/g, '\\"')}"]`;
+				part += `[name="${escapeAttrValue(name)}"]`;
 			} else if (ariaLabel) {
-				part += `[aria-label="${ariaLabel.replace(/"/g, '\\"')}"]`;
+				part += `[aria-label="${escapeAttrValue(ariaLabel)}"]`;
 			} else if (type) {
-				part += `[type="${type.replace(/"/g, '\\"')}"]`;
+				part += `[type="${escapeAttrValue(type)}"]`;
 			} else {
 				const classes = Array.from(current.classList).slice(0, 2);
 				if (classes.length > 0) part += classes.map((className) => `.${CSS.escape(className)}`).join("");
@@ -207,6 +210,8 @@ function collectPageSnapshot(query?: string): PageSnapshot {
 		const input = element instanceof HTMLInputElement ? element : undefined;
 		const textarea = element instanceof HTMLTextAreaElement ? element : undefined;
 		const select = element instanceof HTMLSelectElement ? element : undefined;
+		const button = element instanceof HTMLButtonElement ? element : undefined;
+		const ariaDisabled = element.getAttribute("aria-disabled") === "true" ? true : undefined;
 
 		return {
 			tag: element.tagName.toLowerCase(),
@@ -220,7 +225,7 @@ function collectPageSnapshot(query?: string): PageSnapshot {
 			placeholder: clean(element.getAttribute("placeholder")),
 			title: clean(element.getAttribute("title")),
 			checked: input?.checked,
-			disabled: input?.disabled ?? textarea?.disabled ?? select?.disabled,
+			disabled: input?.disabled ?? textarea?.disabled ?? select?.disabled ?? button?.disabled ?? ariaDisabled,
 			nearbyText: nearbyTextFor(element),
 		};
 	}
@@ -255,8 +260,8 @@ function collectPageSnapshot(query?: string): PageSnapshot {
 	if (normalizedQuery) {
 		const textMatches = Array.from(document.querySelectorAll("*"))
 			.filter((element) => !element.matches(controlSelector))
-			.filter(isVisible)
-			.filter((element) => elementMatchesQuery(element, normalizedQuery));
+			.filter((element) => elementMatchesQuery(element, normalizedQuery))
+			.filter(isVisible);
 		controlElements = [
 			...controlElements.filter(
 				(element) =>
@@ -402,6 +407,22 @@ function createResearchConfig(options: PageResearchRunOptions): AgentLoopConfig 
 	};
 }
 
+function throwIfFailedAssistantMessage(messages: AgentMessage[], signal?: AbortSignal): void {
+	if (signal?.aborted) {
+		throw new Error("Page research aborted");
+	}
+	const lastMessage = messages[messages.length - 1];
+	if (
+		lastMessage?.role === "assistant" &&
+		(lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted")
+	) {
+		throw new Error(
+			lastMessage.errorMessage ||
+				(lastMessage.stopReason === "aborted" ? "Page research aborted" : "Page research failed"),
+		);
+	}
+}
+
 async function runFinalResearchAnswer(context: AgentContext, options: PageResearchRunOptions): Promise<string> {
 	const finalPrompt: AgentMessage = {
 		role: "user",
@@ -427,6 +448,7 @@ async function runFinalResearchAnswer(context: AgentContext, options: PageResear
 		options.streamFn,
 	);
 	context.messages.push(...finalMessages);
+	throwIfFailedAssistantMessage(finalMessages, options.signal);
 	return lastAssistantText(finalMessages);
 }
 
@@ -445,6 +467,7 @@ async function runPageResearch(options: PageResearchRunOptions): Promise<PageRes
 	const messages = await runAgentLoop([prompt], context, config, () => {}, options.signal, options.streamFn);
 	// The low-level loop returns new messages without appending them to the supplied context.
 	context.messages.push(...messages);
+	throwIfFailedAssistantMessage(messages, options.signal);
 	const lastMessage = messages[messages.length - 1];
 	const answer = lastAssistantText(messages);
 	const needsFinalAnswer = lastMessage?.role !== "assistant" || hasToolCall(lastMessage) || !answer;

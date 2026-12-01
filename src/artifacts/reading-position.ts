@@ -15,11 +15,14 @@ function restoreScroll(element: HTMLElement, position: ScrollPosition): void {
 /** The pinned Excel renderer puts sheet tabs first, followed by one scroller per sheet. */
 function workbookSheets(wrapper: HTMLElement) {
 	const tabs = wrapper.querySelectorAll<HTMLButtonElement>(":scope > div:first-child > button");
-	return Array.from(tabs, (tab, index) => ({
-		name: tab.textContent!,
-		tab,
-		scroller: wrapper.children[index + 1] as HTMLElement,
-	}));
+	const sheets: Array<{ name: string; tab: HTMLButtonElement; scroller: HTMLElement }> = [];
+	tabs.forEach((tab, index) => {
+		const scroller = wrapper.children[index + 1];
+		if (scroller instanceof HTMLElement) {
+			sheets.push({ name: tab.textContent ?? "", tab, scroller });
+		}
+	});
+	return sheets;
 }
 
 /** Preserve existing scrollers and Excel's reading state, whose scrollers are replaced on updates. */

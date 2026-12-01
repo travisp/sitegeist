@@ -31,6 +31,7 @@ export class ApiKeysOAuthTab extends SettingsTab {
 	private oauthStatuses: Record<string, "none" | "logged-in" | "logging-in" | "error"> = {};
 	private oauthErrors: Record<string, string> = {};
 	private deviceCode: string | null = null;
+	private loginControllers = new Map<OAuthProviderId, AbortController>();
 
 	getTabName(): string {
 		return "API Keys & OAuth";
@@ -41,14 +42,23 @@ export class ApiKeysOAuthTab extends SettingsTab {
 		await this.loadOAuthStatuses();
 	}
 
+	override disconnectedCallback() {
+		super.disconnectedCallback();
+		for (const controller of this.loginControllers.values()) {
+			controller.abort();
+		}
+		this.loginControllers.clear();
+	}
+
 	private async loadOAuthStatuses() {
 		const storage = getAppStorage();
 		for (const provider of OAUTH_PROVIDERS) {
 			const stored = await storage.providerKeys.get(provider);
 			if (stored && isOAuthCredentials(stored)) {
 				const creds = parseOAuthCredentials(stored);
-				const expired = Date.now() >= creds.expires;
-				this.oauthStatuses[provider] = expired ? "none" : "logged-in";
+				// Credentials with a refresh token auto-refresh on use even after the short-lived access token expires.
+				const connected = Boolean(creds.refresh) || Date.now() < creds.expires;
+				this.oauthStatuses[provider] = connected ? "logged-in" : "none";
 			} else {
 				this.oauthStatuses[provider] = "none";
 			}
@@ -57,6 +67,10 @@ export class ApiKeysOAuthTab extends SettingsTab {
 	}
 
 	private async handleLogin(provider: OAuthProviderId) {
+		this.loginControllers.get(provider)?.abort();
+		const controller = new AbortController();
+		this.loginControllers.set(provider, controller);
+
 		this.oauthStatuses[provider] = "logging-in";
 		this.oauthErrors[provider] = "";
 		this.deviceCode = null;
@@ -65,10 +79,14 @@ export class ApiKeysOAuthTab extends SettingsTab {
 		try {
 			const storage = getAppStorage();
 
-			const credentials = await oauthLogin(provider, (info) => {
-				this.deviceCode = info.userCode;
-				this.requestUpdate();
-			});
+			const credentials = await oauthLogin(
+				provider,
+				(info) => {
+					this.deviceCode = info.userCode;
+					this.requestUpdate();
+				},
+				controller.signal,
+			);
 
 			await storage.providerKeys.set(provider, serializeOAuthCredentials(credentials));
 
@@ -80,6 +98,10 @@ export class ApiKeysOAuthTab extends SettingsTab {
 			this.oauthStatuses[provider] = "error";
 			this.oauthErrors[provider] = error instanceof Error ? error.message : "Login failed";
 			this.deviceCode = null;
+		} finally {
+			if (this.loginControllers.get(provider) === controller) {
+				this.loginControllers.delete(provider);
+			}
 		}
 		this.requestUpdate();
 	}

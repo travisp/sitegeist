@@ -53,7 +53,9 @@ const textExtensions = [
 ];
 
 function artifactTag(filename: string): string {
-	const extension = filename.split(".").pop()!.toLowerCase();
+	const dot = filename.lastIndexOf(".");
+	if (dot <= 0 || dot === filename.length - 1) return "generic-artifact";
+	const extension = filename.slice(dot + 1).toLowerCase();
 	if (extension === "html" || extension === "htm") return "sitegeist-viewer-html-artifact";
 	if (extension === "md" || extension === "markdown") return "markdown-artifact";
 	if (extension === "svg") return "svg-artifact";
@@ -87,31 +89,57 @@ export class ArtifactViewer extends LitElement {
 	sandboxUrlProvider?: () => string;
 	private snapshot?: ArtifactSnapshot;
 	private appliedSnapshot?: ArtifactSnapshot;
+	private appliedFromBaseline = false;
 	private artifact?: ArtifactElement;
 	private pendingReload = false;
 	private error?: string;
 	private headerControls: TemplateResult | HTMLElement | typeof nothing = nothing;
+	private pendingRestorePosition?: () => void;
+	private pendingRestoreFrame?: number;
 
 	override createRenderRoot(): this {
 		return this;
 	}
 
-	applySnapshot(snapshot: ArtifactSnapshot): void {
+	override disconnectedCallback(): void {
+		super.disconnectedCallback();
+		this.cancelPendingRestore();
+	}
+
+	applySnapshot(snapshot: ArtifactSnapshot, options?: { baseline?: boolean }): void {
+		const isBaseline = options?.baseline === true;
 		this.snapshot = snapshot;
 		this.error = undefined;
 		try {
 			const content = artifactContent(snapshot, this.filename);
+			let refreshHeaderControls = false;
 			if (content === undefined) {
 				this.clearArtifact();
+				refreshHeaderControls = true;
 			} else if (!this.artifact) {
-				this.createArtifact(snapshot, content);
+				this.createArtifact(snapshot, content, isBaseline);
+				refreshHeaderControls = true;
 			} else if (this.artifact instanceof HtmlArtifact) {
-				this.pendingReload = !sameSnapshot(this.appliedSnapshot!, snapshot);
+				if (this.appliedFromBaseline && !isBaseline && !sameSnapshot(this.appliedSnapshot!, snapshot)) {
+					// First live snapshot replaces an IndexedDB baseline directly instead of prompting for manual reload.
+					this.clearArtifact();
+					this.createArtifact(snapshot, content, false);
+					refreshHeaderControls = true;
+				} else {
+					if (!isBaseline) this.appliedFromBaseline = false;
+					this.pendingReload = !sameSnapshot(this.appliedSnapshot!, snapshot);
+				}
 			} else if (this.artifact.content !== content) {
+				if (!isBaseline) this.appliedFromBaseline = false;
 				this.updateDocument(content);
+				refreshHeaderControls = true;
+			} else if (!isBaseline) {
+				this.appliedFromBaseline = false;
 			}
-			// Validate header controls alongside file content; malformed files show an error instead of losing controls.
-			this.headerControls = this.artifact?.getHeaderButtons() ?? nothing;
+			// Validate header controls only when the displayed artifact is created, cleared, or updated.
+			if (refreshHeaderControls) {
+				this.headerControls = this.artifact?.getHeaderButtons() ?? nothing;
+			}
 		} catch (error) {
 			this.clearArtifact();
 			this.error = error instanceof Error ? error.message : String(error);
@@ -130,14 +158,24 @@ export class ArtifactViewer extends LitElement {
 		this.applySnapshot(this.snapshot);
 	}
 
+	private cancelPendingRestore(): void {
+		if (this.pendingRestoreFrame !== undefined) {
+			cancelAnimationFrame(this.pendingRestoreFrame);
+			this.pendingRestoreFrame = undefined;
+		}
+		this.pendingRestorePosition = undefined;
+	}
+
 	private clearArtifact(): void {
+		this.cancelPendingRestore();
 		this.artifact = undefined;
 		this.appliedSnapshot = undefined;
+		this.appliedFromBaseline = false;
 		this.pendingReload = false;
 		this.headerControls = nothing;
 	}
 
-	private createArtifact(snapshot: ArtifactSnapshot, content: string): void {
+	private createArtifact(snapshot: ArtifactSnapshot, content: string, isBaseline = false): void {
 		// The pi-web-ui import registers every tag returned by artifactTag.
 		const element = document.createElement(artifactTag(this.filename)) as ArtifactElement;
 		element.filename = this.filename;
@@ -159,6 +197,7 @@ export class ArtifactViewer extends LitElement {
 		element.content = content;
 		this.artifact = element;
 		this.appliedSnapshot = snapshot;
+		this.appliedFromBaseline = isBaseline;
 		this.pendingReload = false;
 		// Once mounted, HTML download controls can include the sandbox's snapshot data.
 		void element.updateComplete.then(() => {
@@ -171,11 +210,27 @@ export class ArtifactViewer extends LitElement {
 
 	private updateDocument(content: string): void {
 		const artifact = this.artifact!;
-		const restorePosition = captureReadingPosition(this);
+		// Reuse an already captured reading position across rapid back-to-back updates before the rAF restores it.
+		if (!this.pendingRestorePosition) {
+			this.pendingRestorePosition = captureReadingPosition(this);
+		}
+		if (this.pendingRestoreFrame !== undefined) {
+			cancelAnimationFrame(this.pendingRestoreFrame);
+			this.pendingRestoreFrame = undefined;
+		}
 		artifact.content = content;
 		void artifact.updateComplete.then(() => {
-			requestAnimationFrame(() => {
-				if (this.artifact === artifact) restorePosition();
+			if (this.artifact !== artifact) return;
+			if (this.pendingRestoreFrame !== undefined) {
+				cancelAnimationFrame(this.pendingRestoreFrame);
+			}
+			this.pendingRestoreFrame = requestAnimationFrame(() => {
+				this.pendingRestoreFrame = undefined;
+				if (this.artifact === artifact && this.pendingRestorePosition) {
+					const restore = this.pendingRestorePosition;
+					this.pendingRestorePosition = undefined;
+					restore();
+				}
 			});
 		});
 	}

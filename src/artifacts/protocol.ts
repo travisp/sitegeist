@@ -21,10 +21,14 @@ export function artifactViewerUrl(sessionId: string, filename: string): string {
 }
 
 export function isArtifactViewerUrl(url: string | undefined): boolean {
-	return (
-		url?.startsWith("chrome-extension://") === true &&
-		url.split(/[?#]/, 1)[0] === chrome.runtime.getURL("artifact.html")
-	);
+	if (!url) return false;
+	try {
+		const candidate = new URL(url);
+		const viewer = new URL(chrome.runtime.getURL("artifact.html"));
+		return candidate.origin === viewer.origin && candidate.pathname === viewer.pathname;
+	} catch {
+		return false;
+	}
 }
 
 /** Reconstruct saved files without mounting renderers or executing generated HTML. */
@@ -54,7 +58,7 @@ export function snapshotFromMessages(messages: AgentMessage[]): ArtifactSnapshot
 					break;
 				case "update":
 					if (artifacts[op.filename] !== undefined && op.old_str !== undefined && op.new_str !== undefined) {
-						artifacts[op.filename] = artifacts[op.filename].replace(op.old_str, op.new_str);
+						artifacts[op.filename] = artifacts[op.filename].replace(op.old_str, () => op.new_str!);
 					}
 					break;
 				case "delete":

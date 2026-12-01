@@ -3,6 +3,7 @@ export class SaveScheduler {
 	private timer?: ReturnType<typeof setTimeout>;
 	private running?: Promise<void>;
 	private dirty = false;
+	private cancelled = false;
 
 	constructor(
 		private readonly save: () => Promise<void>,
@@ -10,7 +11,7 @@ export class SaveScheduler {
 	) {}
 
 	checkpoint(): void {
-		if (this.timer !== undefined) return;
+		if (this.cancelled || this.timer !== undefined) return;
 		this.timer = setTimeout(() => {
 			this.timer = undefined;
 			void this.flush();
@@ -18,12 +19,13 @@ export class SaveScheduler {
 	}
 
 	flush(): Promise<void> {
+		if (this.cancelled) return this.running ?? Promise.resolve();
 		clearTimeout(this.timer);
 		this.timer = undefined;
 		this.dirty = true;
 		this.running ??= Promise.resolve().then(async () => {
 			try {
-				while (this.dirty) {
+				while (this.dirty && !this.cancelled) {
 					this.dirty = false;
 					await this.save();
 				}
@@ -33,5 +35,13 @@ export class SaveScheduler {
 			}
 		});
 		return this.running;
+	}
+
+	cancel(): Promise<void> {
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		this.dirty = false;
+		this.cancelled = true;
+		return this.running ?? Promise.resolve();
 	}
 }

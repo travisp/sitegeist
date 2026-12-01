@@ -19,10 +19,10 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 		return {};
 	}
 
-	private getKeyInfo(key: string): { key: string; code: string; keyCode: number } {
+	private getKeyInfo(key: string): { key: string; code: string; keyCode: number; text?: string } {
 		// Key mapping: simple names -> CDP parameters
 		// Supports standard key names that LLMs typically know
-		const keyMap: Record<string, { key: string; code: string; keyCode: number }> = {
+		const keyMap: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
 			// Arrow keys
 			ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
 			ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
@@ -30,7 +30,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
 
 			// Navigation keys
-			Enter: { key: "Enter", code: "Enter", keyCode: 13 },
+			Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
 			Tab: { key: "Tab", code: "Tab", keyCode: 9 },
 			Escape: { key: "Escape", code: "Escape", keyCode: 27 },
 			Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
@@ -61,7 +61,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			F12: { key: "F12", code: "F12", keyCode: 123 },
 
 			// Special keys
-			Space: { key: " ", code: "Space", keyCode: 32 },
+			Space: { key: " ", code: "Space", keyCode: 32, text: " " },
 			Insert: { key: "Insert", code: "Insert", keyCode: 45 },
 		};
 
@@ -83,6 +83,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					key: char,
 					code: `Key${upperChar}`,
 					keyCode: keyCode,
+					text: char,
 				};
 			}
 
@@ -92,6 +93,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					key: char,
 					code: `Digit${char}`,
 					keyCode: keyCode,
+					text: char,
 				};
 			}
 
@@ -100,12 +102,25 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				key: char,
 				code: `Key${upperChar}`,
 				keyCode: keyCode,
+				text: char,
 			};
 		}
 
 		throw new Error(
 			`Unknown key name: ${key}. Supported keys: ${Object.keys(keyMap).join(", ")}, or any single character (a-z, 0-9, etc.)`,
 		);
+	}
+
+	private getModifierFlag(key: string): number {
+		if (key === "Alt") return this.MODIFIER_ALT;
+		if (key === "Control") return this.MODIFIER_CTRL;
+		if (key === "Meta") return this.MODIFIER_META;
+		if (key === "Shift") return this.MODIFIER_SHIFT;
+		return 0;
+	}
+
+	onExecutionEnd(_sandboxId: string): void {
+		this.modifiers = 0;
 	}
 
 	getRuntime(): (sandboxId: string) => void {
@@ -116,17 +131,23 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				throw new Error("sendRuntimeMessage is not available in this context");
 			}
 
+			const invoke = async (message: Record<string, unknown>): Promise<void> => {
+				const response = await sendRuntimeMessage(message);
+				if (!response?.success) {
+					throw new Error(response?.error || "Native input failed");
+				}
+			};
+
 			(window as any).nativeClick = async (selector: string): Promise<void> => {
-				const response = await sendRuntimeMessage({
+				await invoke({
 					type: "native-input",
 					action: "click",
 					selector,
 				});
-				// sendRuntimeMessage throws on error, so if we get here, it succeeded
 			};
 
 			(window as any).nativeType = async (selector: string, text: string): Promise<void> => {
-				const response = await sendRuntimeMessage({
+				await invoke({
 					type: "native-input",
 					action: "type",
 					selector,
@@ -135,7 +156,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			};
 
 			(window as any).nativePress = async (key: string): Promise<void> => {
-				const response = await sendRuntimeMessage({
+				await invoke({
 					type: "native-input",
 					action: "press",
 					key,
@@ -143,7 +164,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			};
 
 			(window as any).nativeKeyDown = async (key: string): Promise<void> => {
-				const response = await sendRuntimeMessage({
+				await invoke({
 					type: "native-input",
 					action: "keyDown",
 					key,
@@ -151,7 +172,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			};
 
 			(window as any).nativeKeyUp = async (key: string): Promise<void> => {
-				const response = await sendRuntimeMessage({
+				await invoke({
 					type: "native-input",
 					action: "keyUp",
 					key,
@@ -175,35 +196,42 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			return;
 		}
 
+		let attachedByUs = false;
 		try {
 			// Attach debugger to tab
-			await new Promise<void>((resolve, reject) => {
+			attachedByUs = await new Promise<boolean>((resolve, reject) => {
 				chrome.debugger.attach({ tabId }, "1.3", () => {
 					if (chrome.runtime.lastError) {
 						// Check if already attached
 						if (chrome.runtime.lastError.message?.includes("already attached")) {
 							console.log("[NativeInput] Debugger already attached (OK)");
-							resolve(); // Already attached is fine
+							resolve(false); // Already attached - do not detach on exit
 						} else {
 							console.error("[NativeInput] Debugger attach failed:", chrome.runtime.lastError.message);
 							reject(new Error(chrome.runtime.lastError.message));
 						}
 					} else {
 						console.log("[NativeInput] Debugger attached successfully");
-						resolve();
+						resolve(true);
 					}
 				});
 			});
 
 			if (message.action === "click") {
 				console.log("[NativeInput] Finding element:", message.selector);
+				const serializedSelector = JSON.stringify(message.selector);
 
-				// Find element and get its center coordinates
+				// Scroll into view and compute viewport center coordinates
 				const result = (await chrome.debugger.sendCommand({ tabId: tabId }, "Runtime.evaluate", {
 					expression: `(() => {
-							const el = document.querySelector(${JSON.stringify(message.selector)});
-							if (!el) throw new Error('Selector not found: ${message.selector}');
+							const selector = ${serializedSelector};
+							const el = document.querySelector(selector);
+							if (!el) throw new Error("Selector not found: " + selector);
+							el.scrollIntoView({ block: "center", inline: "center" });
 							const rect = el.getBoundingClientRect();
+							if (rect.width <= 0 || rect.height <= 0) {
+								throw new Error("Element is not visible (zero dimensions): " + selector);
+							}
 							return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 						})()`,
 					returnByValue: true,
@@ -213,7 +241,9 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 
 				if (result?.exceptionDetails) {
 					console.error("[NativeInput] Element not found:", result.exceptionDetails);
-					throw new Error(result.exceptionDetails.exception.description || "Element not found");
+					throw new Error(
+						result.exceptionDetails.exception?.description || result.exceptionDetails.text || "Element not found",
+					);
 				}
 
 				const { x, y } = result.result.value;
@@ -226,6 +256,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					y,
 					button: "left",
 					clickCount: 1,
+					modifiers: this.modifiers,
 				});
 				console.log("[NativeInput] Mouse pressed result:", pressResult);
 
@@ -235,6 +266,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					y,
 					button: "left",
 					clickCount: 1,
+					modifiers: this.modifiers,
 				});
 				console.log("[NativeInput] Mouse released result:", releaseResult);
 
@@ -242,12 +274,15 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				respond({ success: true });
 			} else if (message.action === "type") {
 				console.log("[NativeInput] Typing text:", message.text, "into:", message.selector);
+				const serializedSelector = JSON.stringify(message.selector);
 
 				// Focus element first
 				const focusResult = (await chrome.debugger.sendCommand({ tabId: tabId }, "Runtime.evaluate", {
 					expression: `(() => {
-							const el = document.querySelector(${JSON.stringify(message.selector)});
-							if (!el) throw new Error('Selector not found: ${message.selector}');
+							const selector = ${serializedSelector};
+							const el = document.querySelector(selector);
+							if (!el) throw new Error("Selector not found: " + selector);
+							el.scrollIntoView({ block: "center", inline: "center" });
 							el.focus();
 							return true;
 						})()`,
@@ -258,7 +293,11 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 
 				if (focusResult?.exceptionDetails) {
 					console.error("[NativeInput] Element not found for typing:", focusResult.exceptionDetails);
-					throw new Error(focusResult.exceptionDetails.exception.description || "Element not found");
+					throw new Error(
+						focusResult.exceptionDetails.exception?.description ||
+							focusResult.exceptionDetails.text ||
+							"Element not found",
+					);
 				}
 
 				// Type each character
@@ -280,15 +319,26 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				console.log("[NativeInput] Pressing key:", message.key);
 
 				const keyInfo = this.getKeyInfo(message.key);
+				const hasCommandModifier =
+					(this.modifiers & (this.MODIFIER_ALT | this.MODIFIER_CTRL | this.MODIFIER_META)) !== 0;
 
 				// Press single key with proper CDP parameters
-				const keyDownResult = await chrome.debugger.sendCommand({ tabId: tabId }, "Input.dispatchKeyEvent", {
+				const keyDownParams: Record<string, unknown> = {
 					type: "keyDown",
 					key: keyInfo.key,
 					code: keyInfo.code,
 					windowsVirtualKeyCode: keyInfo.keyCode,
 					nativeVirtualKeyCode: keyInfo.keyCode,
-				});
+					modifiers: this.modifiers,
+				};
+				if (keyInfo.text && !hasCommandModifier) {
+					keyDownParams.text = keyInfo.text;
+				}
+				const keyDownResult = await chrome.debugger.sendCommand(
+					{ tabId: tabId },
+					"Input.dispatchKeyEvent",
+					keyDownParams,
+				);
 				console.log("[NativeInput] Key down result:", keyDownResult);
 
 				const keyUpResult = await chrome.debugger.sendCommand({ tabId: tabId }, "Input.dispatchKeyEvent", {
@@ -297,6 +347,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					code: keyInfo.code,
 					windowsVirtualKeyCode: keyInfo.keyCode,
 					nativeVirtualKeyCode: keyInfo.keyCode,
+					modifiers: this.modifiers,
 				});
 				console.log("[NativeInput] Key up result:", keyUpResult);
 
@@ -306,12 +357,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				console.log("[NativeInput] Key down:", message.key);
 
 				const keyInfo = this.getKeyInfo(message.key);
-
-				// Update modifier state
-				if (message.key === "Alt") this.modifiers |= this.MODIFIER_ALT;
-				if (message.key === "Control") this.modifiers |= this.MODIFIER_CTRL;
-				if (message.key === "Meta") this.modifiers |= this.MODIFIER_META;
-				if (message.key === "Shift") this.modifiers |= this.MODIFIER_SHIFT;
+				const nextModifiers = this.modifiers | this.getModifierFlag(message.key);
 
 				const keyDownResult = await chrome.debugger.sendCommand({ tabId: tabId }, "Input.dispatchKeyEvent", {
 					type: "keyDown",
@@ -319,8 +365,9 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					code: keyInfo.code,
 					windowsVirtualKeyCode: keyInfo.keyCode,
 					nativeVirtualKeyCode: keyInfo.keyCode,
-					modifiers: this.modifiers,
+					modifiers: nextModifiers,
 				});
+				this.modifiers = nextModifiers;
 				console.log("[NativeInput] Key down result:", keyDownResult, "modifiers:", this.modifiers);
 
 				console.log("[NativeInput] Key down completed successfully");
@@ -329,6 +376,7 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 				console.log("[NativeInput] Key up:", message.key);
 
 				const keyInfo = this.getKeyInfo(message.key);
+				const nextModifiers = this.modifiers & ~this.getModifierFlag(message.key);
 
 				const keyUpResult = await chrome.debugger.sendCommand({ tabId: tabId }, "Input.dispatchKeyEvent", {
 					type: "keyUp",
@@ -336,15 +384,10 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 					code: keyInfo.code,
 					windowsVirtualKeyCode: keyInfo.keyCode,
 					nativeVirtualKeyCode: keyInfo.keyCode,
-					modifiers: this.modifiers,
+					modifiers: nextModifiers,
 				});
+				this.modifiers = nextModifiers;
 				console.log("[NativeInput] Key up result:", keyUpResult, "modifiers:", this.modifiers);
-
-				// Update modifier state after keyUp
-				if (message.key === "Alt") this.modifiers &= ~this.MODIFIER_ALT;
-				if (message.key === "Control") this.modifiers &= ~this.MODIFIER_CTRL;
-				if (message.key === "Meta") this.modifiers &= ~this.MODIFIER_META;
-				if (message.key === "Shift") this.modifiers &= ~this.MODIFIER_SHIFT;
 
 				console.log("[NativeInput] Key up completed successfully");
 				respond({ success: true });
@@ -356,14 +399,16 @@ export class NativeInputEventsRuntimeProvider implements SandboxRuntimeProvider 
 			console.error("[NativeInput] Error during operation:", error);
 			respond({ success: false, error: error.message || String(error) });
 		} finally {
-			// Detach debugger to remove the banner
-			try {
-				await chrome.debugger.detach({ tabId });
-				console.log("[NativeInput] Debugger detached successfully");
-			} catch (detachError: any) {
-				// Ignore errors if already detached or tab closed
-				if (!detachError.message?.includes("not attached")) {
-					console.warn("[NativeInput] Detach warning:", detachError.message);
+			// Only detach if this invocation attached the debugger
+			if (attachedByUs) {
+				try {
+					await chrome.debugger.detach({ tabId });
+					console.log("[NativeInput] Debugger detached successfully");
+				} catch (detachError: any) {
+					// Ignore errors if already detached or tab closed
+					if (!detachError.message?.includes("not attached")) {
+						console.warn("[NativeInput] Detach warning:", detachError.message);
+					}
 				}
 			}
 		}

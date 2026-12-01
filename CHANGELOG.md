@@ -44,6 +44,14 @@
 
 ### Fixed
 
+- Scoped declarativeNetRequest CORS rules to extension-initiated requests, blocked unscoped cookie reads when `tab.url` is unavailable, hardened artifact viewer URL normalization checks, and escaped untrusted page metadata in navigation context messages.
+- Preserved literal `$` replacement sequences (`$$`, `$&`, `$'`) across `browserjs()` script wrappers, skill updates, and artifact replay; fixed REPL overlay escaping/style leaks, iframe-only overlay triggers, UTF-8 text attachment previews, and pre-aborted `browserjs` checks.
+- Fixed active-session deletion resurrecting sessions on close, released prior same-window locks on session switch, filtered closed windows from `getLockedSessions`, added MV3 port reconnect lock re-acquisition, and rejected sibling requests on `postMessage` failures.
+- Hardened conversation compaction against rejected `wait()` calls, oversized context windows, pre-compaction usage reuse, and signal/force coalescing races; stopped stale tab navigation steering messages from queuing after streaming ends.
+- Fixed `NativeInputEventsRuntimeProvider` error swallowing in `browserjs()`, single-quoted selector escaping, debugger detach ownership, and modifier/key handling; fixed `DebuggerTool` session leaks and exception reporting; fixed `skill` syntax validation hangs and non-atomic renames; fixed element picker `:nth-of-type`, SVG classes, abort leaks, and `mousemove` layout thrashing.
+- Fixed `research_page` error/abort handling, `navigate` hash-navigation timeouts and `net::ERR_ABORTED` races, `extract_image` bitmap/reader/blob/Gemini issues, and `read_raw_tool_result` overlapping search snippets.
+- Fixed artifact viewer baseline-vs-live races, redundant header rebuilds, extensionless filename detection, `"__proto__"` sandbox keys, rapid reading-position restores, duplicate tab opens, and `SandboxIframe` listener leaks.
+- Fixed OAuth redirect listener races, uncancellable Copilot polling, swallowed OAuth errors, expired-token connection status in settings, session import error handling, locked-session delete guards, `CostsTab` colon model IDs and local-date alignment, and cross-platform/atomic-save handling in `scripts/build.mjs`.
 - Currency amounts in Markdown no longer render intervening prose as italicized math with missing spaces.
 - Sandboxed artifact links now open only HTTP(S) websites, preventing generated HTML from opening privileged extension pages or executable URL schemes.
 - Session artifact reconstruction ignores textual command failures, and navigation rejects artifact viewer destinations before changing browser tabs.

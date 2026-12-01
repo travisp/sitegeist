@@ -108,13 +108,17 @@ CRITICAL: Use browserjs() and repl tool for DOM manipulation. Use this ONLY for 
 					);
 				}
 
+				if (!tab.url) {
+					throw new Error("Current tab has no accessible URL for cookie lookup.");
+				}
+
 				try {
 					const cookies = await chrome.cookies.getAll({ url: tab.url });
 					const output = cookies.map((c: { name: string; value: string }) => `${c.name}: ${c.value}`).join("\n");
 					const details: DebuggerResult = { value: cookies };
 					return { content: [{ type: "text", text: output }], details };
-				} catch (err: any) {
-					throw new Error(`Failed to get cookies: ${err.message}`);
+				} catch (err: unknown) {
+					throw new Error(`Failed to get cookies: ${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
 
@@ -125,8 +129,10 @@ CRITICAL: Use browserjs() and repl tool for DOM manipulation. Use this ONLY for 
 				}
 
 				// Attach debugger if not already attached
+				let attachedByUs = false;
 				try {
 					await chrome.debugger.attach({ tabId: tab.id }, "1.3");
+					attachedByUs = true;
 				} catch (err) {
 					// Already attached is fine
 					if (!(err instanceof Error) || !err.message?.includes("already attached")) {
@@ -134,27 +140,51 @@ CRITICAL: Use browserjs() and repl tool for DOM manipulation. Use this ONLY for 
 					}
 				}
 
-				// Execute code in MAIN world using Runtime.evaluate with returnByValue
-				const result = await chrome.debugger.sendCommand({ tabId: tab.id }, "Runtime.evaluate", {
-					expression: args.code,
-					returnByValue: true,
-				});
+				try {
+					// Execute code in MAIN world using Runtime.evaluate with returnByValue
+					const result = (await chrome.debugger.sendCommand({ tabId: tab.id }, "Runtime.evaluate", {
+						expression: args.code,
+						returnByValue: true,
+					})) as
+						| (JsonObject & {
+								exceptionDetails?: { text?: string; exception?: { description?: string } };
+						  })
+						| undefined;
 
-				// Extract the actual value
-				// CDP responses are JSON objects; Chrome's API types expose only `object`.
-				const details: DebuggerResult = { value: result as JsonObject | undefined };
+					if (result?.exceptionDetails) {
+						throw new Error(
+							result.exceptionDetails.exception?.description ||
+								result.exceptionDetails.text ||
+								"JavaScript evaluation error",
+						);
+					}
 
-				// Format output
-				let output = "";
-				if (result === undefined) {
-					output = "undefined";
-				} else if (typeof result === "string") {
-					output = result;
-				} else {
-					output = JSON.stringify(result, null, 2);
+					// Extract the actual value
+					// CDP responses are JSON objects; Chrome's API types expose only `object`.
+					const details: DebuggerResult = { value: result };
+
+					// Format output
+					let output = "";
+					if (result === undefined) {
+						output = "undefined";
+					} else if (typeof result === "string") {
+						output = result;
+					} else {
+						output = JSON.stringify(result, null, 2);
+					}
+
+					return { content: [{ type: "text", text: output }], details };
+				} finally {
+					if (attachedByUs) {
+						try {
+							await chrome.debugger.detach({ tabId: tab.id });
+						} catch (detachError) {
+							if (!(detachError instanceof Error) || !detachError.message?.includes("not attached")) {
+								console.warn("[DebuggerTool] Detach warning:", detachError);
+							}
+						}
+					}
 				}
-
-				return { content: [{ type: "text", text: output }], details };
 			}
 
 			throw new Error(`Unknown action: ${args.action}`);

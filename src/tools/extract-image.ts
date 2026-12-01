@@ -1,5 +1,12 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { type ImageContent, type Static, type TextContent, type ToolResultMessage, Type } from "@earendil-works/pi-ai";
+import {
+	type ImageContent,
+	type Static,
+	StringEnum,
+	type TextContent,
+	type ToolResultMessage,
+	Type,
+} from "@earendil-works/pi-ai";
 import {
 	registerToolRenderer,
 	renderHeader,
@@ -17,7 +24,7 @@ Modes:
 - screenshot: Capture the visible area of the current tab`;
 
 const extractImageSchema = Type.Object({
-	mode: Type.Union([Type.Literal("selector"), Type.Literal("screenshot")], {
+	mode: StringEnum(["selector", "screenshot"], {
 		description: "How to extract: 'selector' for a specific image, 'screenshot' for visible tab",
 	}),
 	selector: Type.Optional(
@@ -49,36 +56,74 @@ async function getImageInfoFromPage(
 		const el = document.querySelector(sel);
 		if (!el) return { success: false, error: 'No element found for selector: ' + sel };
 
-		if (el instanceof HTMLImageElement) {
-			if (!el.complete) {
-				await new Promise((resolve, reject) => {
-					el.onload = resolve;
-					el.onerror = () => reject(new Error('Image failed to load'));
-					setTimeout(() => reject(new Error('Image load timeout')), 10000);
-				});
+		const resolveBlobUrl = async (src) => {
+			if (!src.startsWith('blob:')) return src;
+			const response = await fetch(src);
+			if (!response.ok) throw new Error('Failed to read blob URL: ' + response.status);
+			const blob = await response.blob();
+			return await new Promise((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(String(reader.result));
+				reader.onerror = () => reject(new Error('Failed to decode blob image'));
+				reader.onabort = () => reject(new Error('Blob image read aborted'));
+				reader.readAsDataURL(blob);
+			});
+		};
+
+		try {
+			if (el instanceof HTMLImageElement) {
+				if (!el.complete) {
+					await new Promise((resolve, reject) => {
+						const timer = setTimeout(() => {
+							cleanup();
+							reject(new Error('Image load timeout'));
+						}, 10000);
+						const onLoad = () => {
+							cleanup();
+							resolve();
+						};
+						const onError = () => {
+							cleanup();
+							reject(new Error('Image failed to load'));
+						};
+						const cleanup = () => {
+							clearTimeout(timer);
+							el.removeEventListener('load', onLoad);
+							el.removeEventListener('error', onError);
+						};
+						el.addEventListener('load', onLoad, { once: true });
+						el.addEventListener('error', onError, { once: true });
+					});
+				}
+				const rawSrc = el.currentSrc || el.src;
+				if (!rawSrc) return { success: false, error: 'Image has no src' };
+				const src = await resolveBlobUrl(rawSrc);
+				return { success: true, src, width: el.naturalWidth, height: el.naturalHeight };
 			}
-			const src = el.currentSrc || el.src;
-			if (!src) return { success: false, error: 'Image has no src' };
-			return { success: true, src, width: el.naturalWidth, height: el.naturalHeight };
-		}
 
-		if (el instanceof HTMLCanvasElement) {
-			try {
-				const dataUrl = el.toDataURL('image/png');
-				return { success: true, src: dataUrl, width: el.width, height: el.height };
-			} catch (e) {
-				return { success: false, error: 'Cannot read canvas: ' + e.message };
+			if (el instanceof HTMLCanvasElement) {
+				try {
+					const dataUrl = el.toDataURL('image/png');
+					return { success: true, src: dataUrl, width: el.width, height: el.height };
+				} catch (e) {
+					return { success: false, error: 'Cannot read canvas: ' + e.message };
+				}
 			}
-		}
 
-		// Check for background-image
-		const bg = getComputedStyle(el).backgroundImage;
-		if (bg && bg !== 'none') {
-			const match = bg.match(/url\\(["']?(.+?)["']?\\)/);
-			if (match) return { success: true, src: match[1], width: 0, height: 0 };
-		}
+			// Check for background-image
+			const bg = getComputedStyle(el).backgroundImage;
+			if (bg && bg !== 'none') {
+				const match = bg.match(/url\\(["']?(.+?)["']?\\)/);
+				if (match) {
+					const src = await resolveBlobUrl(match[1]);
+					return { success: true, src, width: 0, height: 0 };
+				}
+			}
 
-		return { success: false, error: 'Element <' + el.tagName.toLowerCase() + '> is not an image, canvas, or element with background-image' };
+			return { success: false, error: 'Element <' + el.tagName.toLowerCase() + '> is not an image, canvas, or element with background-image' };
+		} catch (e) {
+			return { success: false, error: e instanceof Error ? e.message : String(e) };
+		}
 	})()`;
 
 	try {
@@ -96,9 +141,15 @@ async function getImageInfoFromPage(
 		world: "USER_SCRIPT",
 		worldId: "sitegeist-extract-image",
 		injectImmediately: true,
-	} as any);
+	});
 
-	const result = (results as any)?.[0]?.result;
+	const injection = results?.[0];
+	if (!injection) return "Failed to execute script in page";
+	if (injection.error !== undefined) return injection.error;
+	const result = injection.result as
+		| { success: true; src: string; width?: number; height?: number }
+		| { success: false; error: string }
+		| undefined;
 	if (!result) return "Failed to execute script in page";
 	if (!result.success) return result.error;
 	return { src: result.src, width: result.width || 0, height: result.height || 0 };
@@ -108,44 +159,59 @@ async function getImageInfoFromPage(
  * Fetch an image URL from the extension context (has host_permissions),
  * resize it, and return as base64 ImageContent.
  */
-async function fetchAndResizeImage(src: string, maxWidth: number): Promise<ImageContent> {
+async function fetchAndResizeImage(src: string, maxWidth: number, signal?: AbortSignal): Promise<ImageContent> {
+	signal?.throwIfAborted();
 	let blob: Blob;
 
 	if (src.startsWith("data:")) {
-		const response = await fetch(src);
+		const response = await fetch(src, { signal });
 		blob = await response.blob();
 	} else {
-		const response = await fetch(src);
+		const response = await fetch(src, { credentials: "include", signal });
 		if (!response.ok) throw new Error(`Failed to fetch image: ${response.status}`);
 		blob = await response.blob();
 	}
 
+	signal?.throwIfAborted();
 	const img = await createImageBitmap(blob);
-	let w = img.width;
-	let h = img.height;
+	let outBlob: Blob;
+	try {
+		let w = img.width;
+		let h = img.height;
 
-	if (w > maxWidth) {
-		h = Math.round(h * (maxWidth / w));
-		w = maxWidth;
+		if (w > maxWidth) {
+			h = Math.max(1, Math.round(h * (maxWidth / w)));
+			w = Math.max(1, Math.round(maxWidth));
+		} else {
+			w = Math.max(1, w);
+			h = Math.max(1, h);
+		}
+
+		const canvas = new OffscreenCanvas(w, h);
+		const ctx = canvas.getContext("2d");
+		if (!ctx) throw new Error("Failed to acquire 2D canvas context");
+		ctx.drawImage(img, 0, 0, w, h);
+
+		outBlob = await canvas.convertToBlob({ type: "image/png" });
+	} finally {
+		img.close();
 	}
 
-	const canvas = new OffscreenCanvas(w, h);
-	const ctx = canvas.getContext("2d")!;
-	ctx.drawImage(img, 0, 0, w, h);
-
-	const outBlob = await canvas.convertToBlob({ type: "image/png" });
 	const reader = new FileReader();
-	const base64 = await new Promise<string>((resolve) => {
+	const base64 = await new Promise<string>((resolve, reject) => {
 		reader.onload = () => resolve((reader.result as string).split(",")[1]);
+		reader.onerror = () => reject(reader.error || new Error("Failed to encode image as base64"));
+		reader.onabort = () => reject(new Error("Image encoding aborted"));
 		reader.readAsDataURL(outBlob);
 	});
 
 	return { type: "image", data: base64, mimeType: "image/png" };
 }
 
-async function captureScreenshot(maxWidth: number, windowId: number): Promise<ImageContent> {
+async function captureScreenshot(maxWidth: number, windowId: number, signal?: AbortSignal): Promise<ImageContent> {
+	signal?.throwIfAborted();
 	const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
-	return fetchAndResizeImage(dataUrl, maxWidth);
+	return fetchAndResizeImage(dataUrl, maxWidth, signal);
 }
 
 export class ExtractImageTool implements AgentTool<typeof extractImageSchema, ExtractImageDetails> {
@@ -157,17 +223,21 @@ export class ExtractImageTool implements AgentTool<typeof extractImageSchema, Ex
 	async execute(
 		_toolCallId: string,
 		params: unknown,
-		_signal?: AbortSignal,
+		signal?: AbortSignal,
 	): Promise<AgentToolResult<ExtractImageDetails>> {
+		signal?.throwIfAborted();
 		const args = params as ExtractImageParams;
-		const maxWidth = args.maxWidth || 800;
+		if (args.maxWidth !== undefined && (!Number.isFinite(args.maxWidth) || args.maxWidth <= 0)) {
+			throw new Error("maxWidth must be a positive number");
+		}
+		const maxWidth = args.maxWidth ?? 800;
 		const content: (TextContent | ImageContent)[] = [];
 		const details: ExtractImageDetails = { mode: args.mode, selector: args.selector };
 
 		if (args.mode === "screenshot") {
 			// Chrome can capture the selected tab in an unfocused window without stealing focus.
 			const tab = await browserTarget.requireSelected();
-			const image = await captureScreenshot(maxWidth, tab.windowId);
+			const image = await captureScreenshot(maxWidth, tab.windowId, signal);
 			if ((await browserTarget.requireSelected()).id !== tab.id)
 				throw new Error("Target changed during screenshot; retry.");
 			content.push(image);
@@ -179,12 +249,14 @@ export class ExtractImageTool implements AgentTool<typeof extractImageSchema, Ex
 			const info = await getImageInfoFromPage(tab.id, args.selector);
 			if (typeof info === "string") throw new Error(info);
 
-			const image = await fetchAndResizeImage(info.src, maxWidth);
+			const image = await fetchAndResizeImage(info.src, maxWidth, signal);
 			content.push(image);
 			content.push({
 				type: "text",
 				text: `Image extracted from "${args.selector}" (${info.width}x${info.height}, resized to max ${maxWidth}px)`,
 			});
+		} else {
+			throw new Error(`Unknown extract_image mode: ${String(args.mode)}`);
 		}
 
 		return { content, details };

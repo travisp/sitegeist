@@ -315,3 +315,47 @@ test("a send failure reconnects without leaving a pending request timer", async 
 	current.reply({ type: "lockedSessions", requestId: current.sent[0].requestId, locks: {} });
 	equal((await request).locks, {}, "retry resolves");
 });
+
+test("switching sessions releases prior lock in the same window and getLockedSessions filters closed owners", async () => {
+	const storage = new MemoryLockStorage({ locks: { stale: 99 }, openWindows: [] });
+	const locks = new SessionLocks(storage);
+	const connection = {};
+	await locks.connect(connection, 10);
+	const initial = await locks.handleRequest(connection, { type: "getLockedSessions", requestId: "list-0" });
+	assert(initial.type === "lockedSessions", "returns lockedSessions response");
+	equal(initial.locks, {}, "closed window locks are omitted");
+
+	await locks.handleRequest(connection, acquire("a1", "first"));
+	equal(storage.state.locks, { first: 10 }, "first session locked");
+	await locks.handleRequest(connection, acquire("a2", "second"));
+	equal(storage.state.locks, { second: 10 }, "switching sessions releases prior session lock in same window");
+});
+
+test("postMessage failure rejects sibling pending requests even when local disconnect does not fire onDisconnect", async () => {
+	const connections: FakeConnection[] = [];
+	const client = new SidepanelPort(() => {
+		const connection = new FakeConnection();
+		// Match Chrome's Port.disconnect() behavior where local disconnect() does not invoke local onDisconnect.
+		connection.disconnect = () => {};
+		connections.push(connection);
+		return connection;
+	});
+	client.initialize(10);
+	const first = client.sendMessage({ type: "getLockedSessions" });
+	connections[0].onSend = () => {
+		throw new Error("port dead");
+	};
+	const second = client.sendMessage({ type: "acquireLock", sessionId: "s1" });
+	await Promise.resolve();
+	const current = connections[1];
+	assert(current, "reconnects on dead port");
+	for (const req of current.sent) {
+		if (req.type === "getLockedSessions") {
+			current.reply({ type: "lockedSessions", requestId: req.requestId, locks: {} });
+		} else {
+			current.reply({ type: "lockResult", requestId: req.requestId, sessionId: req.sessionId, success: true });
+		}
+	}
+	equal((await first).locks, {}, "sibling pending request retries instead of timing out");
+	assert((await second).success, "failing request retries on fresh port");
+});

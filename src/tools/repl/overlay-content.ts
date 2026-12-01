@@ -5,9 +5,10 @@
 export function createOverlayScript(taskName: string, runId: string): string {
 	return `
 (function() {
-	// Check if overlay already exists (prevent duplicates)
-	if (document.getElementById('sitegeist-repl-overlay')) {
-		return;
+	// Replace any existing overlay so the Stop button always carries the current runId and task label
+	const existingOverlay = document.getElementById('sitegeist-repl-overlay');
+	if (existingOverlay) {
+		existingOverlay.remove();
 	}
 
 	// Create overlay container
@@ -209,7 +210,7 @@ export function createOverlayScript(taskName: string, runId: string): string {
 
 	// Task name label
 	const label = document.createElement('span');
-	label.textContent = '${taskName.replace(/'/g, "\\'")}';
+	label.textContent = ${JSON.stringify(taskName)};
 	label.style.cssText = \`
 		color: rgba(255, 255, 255, 0.9);
 		font-size: 14px;
@@ -329,7 +330,7 @@ export function createOverlayScript(taskName: string, runId: string): string {
 			}
 		}
 	\`;
-	document.head.appendChild(style);
+	overlay.appendChild(style);
 
 	// Inject into page
 	document.body.appendChild(overlay);

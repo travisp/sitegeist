@@ -51,6 +51,7 @@ import { isToolNavigating, type NavigateResult, NavigateTool } from "./tools/nav
 import { ownsOverlayRun } from "./tools/repl/overlay-inject.js";
 import { createReplTool } from "./tools/repl/repl.js";
 import { BrowserJsRuntimeProvider, NavigateRuntimeProvider } from "./tools/repl/runtime-providers.js";
+import { initializeDefaultSkills } from "./tools/skill.js";
 import { sidepanelPort as port } from "./utils/port.js";
 import "./utils/i18n-extension.js";
 import "./utils/live-reload.js";
@@ -67,7 +68,7 @@ registerMessageRenderer("conversation-compaction", {
 // Listen for abort messages from REPL overlay
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 	console.log("[Sidepanel] Received message:", message, "from:", sender);
-	if (message.type === "abort-repl" && ownsOverlayRun(message.runId)) {
+	if (message && typeof message === "object" && message.type === "abort-repl" && ownsOverlayRun(message.runId)) {
 		console.log("[Sidepanel] Abort-repl message received, agent streaming:", agent?.state.isStreaming);
 		if (agent?.state.isStreaming) {
 			console.log("[Sidepanel] Aborting agent...");
@@ -222,7 +223,7 @@ const updateUrl = (sessionId: string) => {
 
 const createAgent = async (initialState?: Partial<AgentState>, options: SessionOptions = {}) => {
 	await session?.compaction.wait();
-	await session?.flush();
+	await session?.flushIfDirty();
 	artifactPublisher?.close();
 	artifactPublisher = undefined;
 	chatPanel.onArtifactsUpdated = undefined;
@@ -284,9 +285,14 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 		{
 			storage,
 			onCreated: (id) => {
-				void port.sendMessage({ type: "acquireLock", sessionId: id }).then((response) => {
-					if (!response.success) console.warn("Failed to acquire lock for newly created session", id);
-				});
+				void port
+					.sendMessage({ type: "acquireLock", sessionId: id })
+					.then((response) => {
+						if (!response.success) console.warn("Failed to acquire lock for newly created session", id);
+					})
+					.catch((error) => {
+						console.error("Failed to acquire lock for newly created session:", error);
+					});
 				updateUrl(id);
 				publisher?.connect(id);
 			},
@@ -319,7 +325,9 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 		onModelSelect: async () => {
 			const providers = await getProvidersWithKeys();
 			if (providers.length === 0) {
-				openApiKeysDialog();
+				await openApiKeysDialog();
+				await updateAuthLabel();
+				renderApp();
 				return;
 			}
 			ModelSelector.open(
@@ -327,9 +335,12 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 				(model) => {
 					agentInstance.state.model = model;
 					void storage.settings.set("lastUsedModel", model);
+					sessionInstance.markDirty();
 					void sessionInstance.flush();
 					chatPanel.agentInterface?.requestUpdate();
-					updateAuthLabel().catch(() => {});
+					updateAuthLabel()
+						.then(() => renderApp())
+						.catch(() => {});
 					renderApp();
 				},
 				providers,
@@ -339,7 +350,13 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 			if (agentInstance.state.isStreaming) return;
 			await sessionInstance.compaction.wait();
 
-			const tab = await browserTarget.capture(currentWindowId);
+			let tab: Awaited<ReturnType<typeof browserTarget.capture>>;
+			try {
+				tab = await browserTarget.capture(currentWindowId);
+			} catch (error) {
+				Toast.error(error instanceof Error ? error.message : String(error));
+				throw error;
+			}
 			if (!tab.url || tab.url.startsWith("chrome-extension://") || tab.url.startsWith("moz-extension://")) return;
 
 			// Find most recent navigation (either nav message or nav tool result)
@@ -390,15 +407,16 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 
 			// Extend base providers with browser orchestration capabilities
 			replTool.runtimeProvidersFactory = () => {
-				// Providers that should be available in page context via browserjs()
+				const basePageProviders = runtimeProvidersFactory(); // attachments + artifacts from ChatPanel
+				// Providers available in top-level page context via browserjs()
 				const pageProviders = [
-					...runtimeProvidersFactory(), // attachments + artifacts from ChatPanel
-					new NativeInputEventsRuntimeProvider(), // trusted browser events
+					...basePageProviders,
+					new NativeInputEventsRuntimeProvider(), // trusted browser events (top-level only)
 				];
 
 				return [
 					...pageProviders, // Make them available in REPL context too
-					new BrowserJsRuntimeProvider(pageProviders), // Pass to page context
+					new BrowserJsRuntimeProvider(pageProviders, basePageProviders), // Omit native input helpers inside iframes
 					new NavigateRuntimeProvider(navigateTool),
 				];
 			};
@@ -473,9 +491,16 @@ const createAgent = async (initialState?: Partial<AgentState>, options: SessionO
 	}
 };
 
+const abortIfStreaming = async () => {
+	if (!agent?.state.isStreaming) return;
+	agent.abort();
+	await Promise.race([agent.waitForIdle(), new Promise((resolve) => setTimeout(resolve, 1500))]).catch(() => {});
+};
+
 const loadSession = async (sessionId: string) => {
-	await session.compaction.wait();
-	await session.flush();
+	await abortIfStreaming();
+	await session?.compaction.wait();
+	await session?.flushIfDirty();
 	// Navigation will disconnect port and auto-release locks
 	const url = new URL(window.location.href);
 	url.searchParams.set("session", sessionId);
@@ -483,8 +508,9 @@ const loadSession = async (sessionId: string) => {
 };
 
 const newSession = async () => {
+	await abortIfStreaming();
 	await session?.compaction.wait();
-	await session?.flush();
+	await session?.flushIfDirty();
 	// Navigation will disconnect port and auto-release locks
 	const url = new URL(window.location.href);
 	url.search = "?new=true";
@@ -517,9 +543,12 @@ function renderContextUsage() {
 
 	const { contextWindow } = agent.state.model;
 	const tokens = estimateConversationTokens(agent.state.messages);
-	const percent = (tokens / contextWindow) * 100;
+	const hasWindow = Number.isFinite(contextWindow) && contextWindow > 0;
+	const percent = hasWindow ? (tokens / contextWindow) * 100 : 0;
 	const colorClass = percent > 90 ? "text-destructive" : percent > 70 ? "text-warning" : "text-muted-foreground";
-	const title = `Estimated current context if you send now: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`;
+	const title = hasWindow
+		? `Estimated current context if you send now: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`
+		: `Estimated current context if you send now: ${tokens.toLocaleString()} tokens`;
 
 	return html`
 		<div class="shrink-0 px-3 pb-1 text-xs flex justify-end">
@@ -530,9 +559,9 @@ function renderContextUsage() {
 				@click=${showWorkingTab}>Tab ${browserTarget.tabId}</button>`
 					: ""
 			}
-			<button class="mr-2 hover:text-foreground disabled:opacity-50" ?disabled=${agent.state.isStreaming || session.isCompacting}
+			<button class="mr-2 hover:text-foreground disabled:opacity-50" ?disabled=${agent.state.isStreaming || session.isCompacting || !hasWindow}
 				@click=${compactConversation}>${session.isCompacting ? "Compacting…" : "Compact"}</button>
-			<span class=${colorClass} title=${title}>Ctx ${percent.toFixed(1)}%/${formatTokenCount(contextWindow)}</span>
+			<span class=${colorClass} title=${title}>${hasWindow ? `Ctx ${percent.toFixed(1)}%/${formatTokenCount(contextWindow)}` : `Ctx ${formatTokenCount(tokens)}`}</span>
 		</div>
 	`;
 }
@@ -548,14 +577,25 @@ const renderApp = () => {
 						size: "sm",
 						children: icon(History, "sm"),
 						onClick: () => {
-							SitegeistSessionListDialog.open(
+							void SitegeistSessionListDialog.open(
 								(sessionId: string) => {
-									loadSession(sessionId);
+									void loadSession(sessionId).catch((error) => {
+										console.error("Failed to load session:", error);
+										Toast.error("Failed to load session");
+									});
 								},
 								(deletedSessionId: string) => {
 									// Only reload if the current session was deleted
 									if (deletedSessionId === session?.id) {
-										newSession();
+										void newSession().catch((error) => {
+											console.error("Failed to start new session:", error);
+										});
+									}
+								},
+								async (deletedSessionId: string) => {
+									// Prevent pending checkpoints or flush on close from resurrecting the deleted session.
+									if (deletedSessionId === session?.id) {
+										await session.markDeleted();
 									}
 								},
 							);
@@ -566,14 +606,26 @@ const renderApp = () => {
 						variant: "ghost",
 						size: "sm",
 						children: icon(Plus, "sm"),
-						onClick: newSession,
+						onClick: () => {
+							void newSession().catch((error) => {
+								console.error("Failed to start new session:", error);
+							});
+						},
 						title: "New Session",
 					})}
 
 					${
 						session?.title
 							? isEditingTitle
-								? html`<div class="flex items-center gap-2">
+								? html`<div
+									class="flex items-center gap-2"
+									@focusout=${() => {
+										if (isEditingTitle) {
+											isEditingTitle = false;
+											renderApp();
+										}
+									}}
+								>
 									${Input({
 										type: "text",
 										value: session.title,
@@ -621,14 +673,12 @@ const renderApp = () => {
 						variant: "ghost",
 						size: "sm",
 						children: icon(Settings, "sm"),
-						onClick: () =>
-							SettingsDialog.open([
-								new ApiKeysOAuthTab(),
-								new CostsTab(),
-								new SkillsTab(),
-								new ProxyTab(),
-								new AboutTab(),
-							]),
+						onClick: () => {
+							void openApiKeysDialog()
+								.then(() => updateAuthLabel())
+								.then(() => renderApp())
+								.catch((error) => console.error("Failed to refresh auth label:", error));
+						},
 						title: "Settings",
 					})}
 				</div>
@@ -661,15 +711,22 @@ chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
 		!isToolNavigating()
 	) {
 		const owner = session;
-		const navMessage = await createNavigationMessage(
-			owner.skills,
-			tab.url,
-			tab.title || "Untitled",
-			tab.favIconUrl,
-			tab.id,
-		);
-		owner.agent.steer(navMessage);
-		console.log("Queued navigation message for tab switch to", tab.url);
+		try {
+			const navMessage = await createNavigationMessage(
+				owner.skills,
+				tab.url,
+				tab.title || "Untitled",
+				tab.favIconUrl,
+				tab.id,
+			);
+			// Re-verify after async lookup so completed/aborted agents do not queue stale steering messages.
+			if (owner === session && owner.agent.state.isStreaming && tab.id === browserTarget.tabId) {
+				owner.agent.steer(navMessage);
+				console.log("Queued navigation message for tab switch to", tab.url);
+			}
+		} catch (error) {
+			console.error("Failed to queue navigation message:", error);
+		}
 	}
 });
 
@@ -681,6 +738,14 @@ chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
 window.addEventListener(
 	"keydown",
 	(e) => {
+		if (e.key === "Escape" && isEditingTitle) {
+			// Let Escape cancel inline title editing instead of aborting a streaming agent.
+			e.preventDefault();
+			e.stopPropagation();
+			isEditingTitle = false;
+			renderApp();
+			return;
+		}
 		// Escape key to abort streaming - works globally in sidepanel
 		// Use capturing phase to intercept before MessageEditor handles it
 		if (e.key === "Escape") session?.cancelCompaction();
@@ -834,7 +899,18 @@ async function initApp() {
 	}
 	currentWindowId = currentWindow.id;
 
-	// Initialize port communication system
+	// Initialize port communication system and re-acquire active lock after MV3 idle disconnects
+	port.setReconnectHandler(() => {
+		if (!session?.id) return;
+		void port
+			.sendMessage({ type: "acquireLock", sessionId: session.id })
+			.then((response) => {
+				if (!response.success) {
+					console.warn("[Sidepanel] Lost session lock after reconnect:", session.id);
+				}
+			})
+			.catch((error) => console.warn("[Sidepanel] Failed to re-acquire session lock:", error));
+	});
 	port.initialize(currentWindowId);
 
 	// TODO reenable Request persistent storage
@@ -851,7 +927,6 @@ async function initApp() {
 	// await checkForUpdates();
 
 	// Initialize default skills
-	const { initializeDefaultSkills } = await import("./tools/skill.js");
 	await initializeDefaultSkills();
 
 	// Proxy disabled — CORS is handled locally via declarativeNetRequest rules
@@ -869,12 +944,13 @@ async function initApp() {
 	const urlParams = new URLSearchParams(window.location.search);
 	let sessionIdFromUrl = urlParams.get("session");
 	const isNewSession = urlParams.get("new") === "true";
+	let alreadyLockedSessionId: string | undefined;
 
 	// If no session in URL and not explicitly creating new, try to load the most recent session
 	if (!sessionIdFromUrl && !isNewSession && storage.sessions) {
 		const latestSessionId = await storage.sessions.getLatestSessionId();
 		if (latestSessionId) {
-			// Try to acquire lock for latest session
+			// Acquire lock before reading session data
 			const lockResponse = await port.sendMessage({
 				type: "acquireLock",
 				sessionId: latestSessionId,
@@ -882,7 +958,7 @@ async function initApp() {
 
 			if (lockResponse.success) {
 				sessionIdFromUrl = latestSessionId;
-				// Update URL to include the latest session
+				alreadyLockedSessionId = latestSessionId;
 				updateUrl(latestSessionId);
 			}
 			// If lock fails, fall through to create new session
@@ -890,44 +966,43 @@ async function initApp() {
 	}
 
 	if (sessionIdFromUrl && storage.sessions) {
-		const sessionData = await storage.sessions.loadSession(sessionIdFromUrl);
-		if (sessionData) {
-			// Try to acquire lock if we don't already have it (in case user navigated directly via URL)
+		let lockAcquired = alreadyLockedSessionId === sessionIdFromUrl;
+		if (!lockAcquired) {
+			// Acquire ownership BEFORE reading from IndexedDB to avoid stale reads during handover.
 			const lockResponse = await port.sendMessage({
 				type: "acquireLock",
 				sessionId: sessionIdFromUrl,
 			});
+			lockAcquired = lockResponse.success;
+		}
 
-			if (!lockResponse.success) {
-				// Session is locked in another window - show landing page instead
-				await createAgent();
-				if (agent) {
-					const welcomeMessage = createWelcomeMessage(tutorials);
-					agent.state.messages = [...agent.state.messages, welcomeMessage];
-				}
+		if (lockAcquired) {
+			const sessionData = await storage.sessions.loadSession(sessionIdFromUrl);
+			if (sessionData) {
+				const metadata = await storage.sessions.getMetadata(sessionIdFromUrl);
+				await createAgent(
+					{
+						systemPrompt: SYSTEM_PROMPT,
+						model: sessionData.model,
+						thinkingLevel: sessionData.thinkingLevel,
+						messages: sessionData.messages,
+						tools: [],
+					},
+					{ id: sessionIdFromUrl, title: metadata?.title || sessionData.title },
+				);
+
 				renderApp();
 				return;
 			}
-
-			const metadata = await storage.sessions.getMetadata(sessionIdFromUrl);
-			await createAgent(
-				{
-					systemPrompt: SYSTEM_PROMPT,
-					model: sessionData.model,
-					thinkingLevel: sessionData.thinkingLevel,
-					messages: sessionData.messages,
-					tools: [],
-				},
-				{ id: sessionIdFromUrl, title: metadata?.title },
-			);
-
-			renderApp();
-			return;
-		} else {
 			// Session doesn't exist, redirect to new session
-			newSession();
+			await newSession();
 			return;
 		}
+
+		// Session is locked in another window - clear stale ?session param and fall through to new session
+		const cleanUrl = new URL(window.location.href);
+		cleanUrl.searchParams.delete("session");
+		window.history.replaceState({}, "", cleanUrl);
 	}
 
 	// No session - create new agent with welcome message
@@ -946,6 +1021,7 @@ async function initApp() {
 		await WelcomeSetupDialog.show();
 		await openApiKeysDialog();
 		await selectDefaultModelForAvailableProvider();
+		await updateAuthLabel();
 		renderApp();
 	}
 }
@@ -953,4 +1029,21 @@ async function initApp() {
 // Register custom user message renderer early, before any session loads
 registerUserMessageRenderer();
 
-initApp();
+void initApp().catch((error) => {
+	console.error("[Sidepanel] Initialization failed:", error);
+	render(
+		html`
+			<div class="w-full h-full flex flex-col items-center justify-center gap-3 p-6 bg-background text-foreground text-center">
+				<div class="text-sm font-medium text-destructive">Failed to initialize Sitegeist</div>
+				<div class="text-xs text-muted-foreground break-all">${error instanceof Error ? error.message : String(error)}</div>
+				<button
+					class="px-3 py-1.5 text-xs rounded-md border border-border hover:bg-secondary"
+					@click=${() => window.location.reload()}
+				>
+					Reload
+				</button>
+			</div>
+		`,
+		document.body,
+	);
+});

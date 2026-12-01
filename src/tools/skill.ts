@@ -52,7 +52,7 @@ function checkForNavigation(code: string): { hasNavigation: boolean; warning?: s
 		/window\.location\s*=/, // window.location = ...
 		/window\.location\.\w+\s*=/, // window.location.href = ..., window.location.pathname = ...
 		/window\.location\.(assign|replace|reload)\s*\(/, // window.location.assign(...), replace(...), reload()
-		/\blocation\s*=/, // location = ...
+		/(?<!(?:const|let|var)\s)(?<![.\w${,])\blocation\s*=\s*(?!=)/, // location = ... (not variable declarations/defaults)
 		/\blocation\.\w+\s*=/, // location.href = ..., location.pathname = ...
 		/\blocation\.(assign|replace|reload)\s*\(/, // location.assign(...), replace(...), reload()
 		/\bnavigate\s*\(/, // navigate(...)
@@ -89,8 +89,10 @@ async function validateJavaScriptSyntax(code: string): Promise<{ valid: boolean;
 	document.body.appendChild(sandbox);
 
 	try {
-		const result = await sandbox.execute(`syntax-check-${Date.now()}`, code, []);
-		sandbox.remove();
+		// Parse via new Function without executing skill code so DOM/runtime side effects do not run
+		// and SyntaxErrors return immediately instead of stalling module evaluation.
+		const validationScript = `new Function(${JSON.stringify(code)});`;
+		const result = await sandbox.execute(`syntax-check-${Date.now()}`, validationScript, []);
 
 		if (!result.success && result.error) {
 			return { valid: false, error: result.error.message };
@@ -98,8 +100,9 @@ async function validateJavaScriptSyntax(code: string): Promise<{ valid: boolean;
 
 		return { valid: true };
 	} catch (error: unknown) {
-		sandbox.remove();
 		return { valid: false, error: (error as Error).message || "Unknown error" };
+	} finally {
+		sandbox.remove();
 	}
 }
 
@@ -202,8 +205,13 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 	parameters: skillParamsSchema,
 	execute: async (_toolCallId: string, args: SkillParams) => {
 		const skillsRepo = getSkills();
-		const tab = await browserTarget.get();
-		const currentUrl = tab?.url || "";
+		const getCurrentUrl = async (): Promise<string> => {
+			try {
+				return (await browserTarget.get())?.url || "";
+			} catch {
+				return "";
+			}
+		};
 
 		switch (args.action) {
 			case "get": {
@@ -214,7 +222,8 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 				const skill = await skillsRepo.getSkill(args.name);
 				if (!skill) {
 					// Return list of available skills for current domain
-					const available = await skillsRepo.listSkills(currentUrl);
+					const currentUrl = await getCurrentUrl();
+					const available = await skillsRepo.listSkills(currentUrl || undefined);
 					if (available.length === 0) {
 						throw new Error(`Skill '${args.name}' not found. No skills available for current domain.`);
 					}
@@ -242,7 +251,8 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 				// args.url === undefined -> use current tab URL (default)
 				// args.url === "" -> list ALL skills (no filtering)
 				// args.url === "https://..." -> use specified URL
-				const filterUrl = args.url === undefined ? currentUrl : args.url === "" ? undefined : args.url;
+				const filterUrl =
+					args.url === undefined ? (await getCurrentUrl()) || undefined : args.url === "" ? undefined : args.url;
 
 				const skillList = await skillsRepo.listSkills(filterUrl);
 				if (skillList.length === 0) {
@@ -332,11 +342,11 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					throw new Error(validation.error);
 				}
 
-				// If name changed, delete old and save with new name
+				// Save new entry first so a storage failure cannot lose the existing skill
+				await skillsRepo.saveSkill(updated);
 				if (newName && newName !== existing.name) {
 					await skillsRepo.deleteSkill(args.name);
 				}
-				await skillsRepo.saveSkill(updated);
 
 				return {
 					content: [{ type: "text", text: `Skill '${args.name}' rewritten.` }],
@@ -366,13 +376,18 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					if (!updated.name.includes(old_string)) {
 						throw new Error("Update failed: old_string not found in name field.");
 					}
-					newName = updated.name.replace(old_string, new_string);
-					// Check if new name already exists
-					const existingWithNewName = await skillsRepo.getSkill(newName);
-					if (existingWithNewName) {
-						throw new Error(`Update failed: Skill with name '${newName}' already exists.`);
+					const renamed = updated.name.replace(old_string, () => new_string).trim();
+					if (!renamed) {
+						throw new Error("Update failed: resulting skill name cannot be empty.");
 					}
-					updated.name = newName;
+					if (renamed !== existing.name) {
+						const existingWithNewName = await skillsRepo.getSkill(renamed);
+						if (existingWithNewName) {
+							throw new Error(`Update failed: Skill with name '${renamed}' already exists.`);
+						}
+						newName = renamed;
+						updated.name = renamed;
+					}
 				}
 
 				if (args.updates.shortDescription) {
@@ -380,13 +395,16 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					if (!updated.shortDescription.includes(old_string)) {
 						throw new Error("Update failed: old_string not found in shortDescription field.");
 					}
-					updated.shortDescription = updated.shortDescription.replace(old_string, new_string);
+					updated.shortDescription = updated.shortDescription.replace(old_string, () => new_string);
 				}
 
 				if (args.updates.domainPatterns) {
 					const { old_string, new_string } = args.updates.domainPatterns;
+					if (!updated.domainPatterns.some((pattern) => pattern.includes(old_string))) {
+						throw new Error("Update failed: old_string not found in domainPatterns field.");
+					}
 					updated.domainPatterns = updated.domainPatterns.map((pattern) =>
-						pattern.replace(old_string, new_string),
+						pattern.replace(old_string, () => new_string),
 					);
 				}
 
@@ -395,13 +413,7 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					if (!updated.library.includes(old_string)) {
 						throw new Error("Update failed: old_string not found in library field.");
 					}
-					updated.library = updated.library.replace(old_string, new_string);
-
-					// Validate updated library syntax
-					const validation = await validateJavaScriptSyntax(updated.library);
-					if (!validation.valid) {
-						throw new Error(`Update failed: Syntax error in updated library: ${validation.error}`);
-					}
+					updated.library = updated.library.replace(old_string, () => new_string);
 				}
 
 				if (args.updates.description) {
@@ -409,7 +421,7 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					if (!updated.description.includes(old_string)) {
 						throw new Error("Update failed: old_string not found in description field.");
 					}
-					updated.description = updated.description.replace(old_string, new_string);
+					updated.description = updated.description.replace(old_string, () => new_string);
 				}
 
 				if (args.updates.examples) {
@@ -417,22 +429,22 @@ export const skillTool: AgentTool<typeof skillParamsSchema, any> = {
 					if (!updated.examples.includes(old_string)) {
 						throw new Error("Update failed: old_string not found in examples field.");
 					}
-					updated.examples = updated.examples.replace(old_string, new_string);
+					updated.examples = updated.examples.replace(old_string, () => new_string);
 				}
 
 				updated.lastUpdated = new Date().toISOString();
 
-				// Validate final library code before saving
+				// Validate final library code once before saving
 				const finalValidation = await validateJavaScriptSyntax(updated.library);
 				if (!finalValidation.valid) {
-					throw new Error(finalValidation.error);
+					throw new Error(`Update failed: ${finalValidation.error}`);
 				}
 
-				// If name changed, delete old and save with new name
-				if (newName) {
+				// Save new entry first so a storage failure cannot lose the existing skill
+				await skillsRepo.saveSkill(updated);
+				if (newName && newName !== existing.name) {
 					await skillsRepo.deleteSkill(args.name);
 				}
-				await skillsRepo.saveSkill(updated);
 
 				return {
 					content: [{ type: "text", text: `Skill '${args.name}' updated.` }],

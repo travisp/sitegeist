@@ -18,6 +18,7 @@ export interface NavigationMessage {
 	favicon?: string;
 	tabId?: number;
 	skillsOutput: string; // Frozen formatted skills text (shown to LLM)
+	timestamp?: number;
 }
 
 // Extend CustomAgentMessages interface via declaration merging
@@ -136,5 +137,6 @@ export async function createNavigationMessage(
 		favicon,
 		tabId,
 		skillsOutput,
+		timestamp: Date.now(),
 	};
 }

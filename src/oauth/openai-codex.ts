@@ -12,7 +12,6 @@ const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const REDIRECT_URI = "http://localhost:1455/auth/callback";
-const REDIRECT_HOST = "localhost:1455";
 const SCOPE = "openid profile email offline_access";
 
 /**
@@ -20,7 +19,7 @@ const SCOPE = "openid profile email offline_access";
  * Opens a tab for the user to authenticate, watches for the redirect.
  * Token endpoint has CORS enabled, so no proxy needed.
  */
-export async function loginOpenAICodex(): Promise<OAuthCredentials> {
+export async function loginOpenAICodex(signal?: AbortSignal): Promise<OAuthCredentials> {
 	const { verifier, challenge } = await generatePKCE();
 	const state = generateState();
 
@@ -36,7 +35,13 @@ export async function loginOpenAICodex(): Promise<OAuthCredentials> {
 	url.searchParams.set("codex_cli_simplified_flow", "true");
 	url.searchParams.set("originator", "sitegeist");
 
-	const redirectUrl = await waitForOAuthRedirect(url.toString(), REDIRECT_HOST);
+	const redirectUrl = await waitForOAuthRedirect(url.toString(), REDIRECT_URI, { signal });
+
+	const oauthError = redirectUrl.searchParams.get("error");
+	if (oauthError) {
+		const description = redirectUrl.searchParams.get("error_description");
+		throw new Error(`OAuth login failed: ${oauthError}${description ? `: ${description}` : ""}`);
+	}
 
 	const code = redirectUrl.searchParams.get("code");
 	const returnedState = redirectUrl.searchParams.get("state");
@@ -44,14 +49,18 @@ export async function loginOpenAICodex(): Promise<OAuthCredentials> {
 	if (!code) throw new Error("Missing authorization code in redirect");
 	if (returnedState !== state) throw new Error("OAuth state mismatch");
 
-	// Token endpoint has CORS enabled, no proxy needed
-	const tokenData = await postTokenRequest(TOKEN_URL, {
-		grant_type: "authorization_code",
-		client_id: CLIENT_ID,
-		code,
-		code_verifier: verifier,
-		redirect_uri: REDIRECT_URI,
-	});
+	// Use RFC 6749 form-encoded token exchange
+	const tokenData = await postTokenRequest(
+		TOKEN_URL,
+		{
+			grant_type: "authorization_code",
+			client_id: CLIENT_ID,
+			code,
+			code_verifier: verifier,
+			redirect_uri: REDIRECT_URI,
+		},
+		{ contentType: "form", signal },
+	);
 
 	const access = tokenData.access_token as string;
 	const refresh = tokenData.refresh_token as string;
@@ -73,11 +82,15 @@ export async function loginOpenAICodex(): Promise<OAuthCredentials> {
  * Refresh an OpenAI Codex OAuth token. No proxy needed.
  */
 export async function refreshOpenAICodex(credentials: OAuthCredentials): Promise<OAuthCredentials> {
-	const tokenData = await postTokenRequest(TOKEN_URL, {
-		grant_type: "refresh_token",
-		refresh_token: credentials.refresh,
-		client_id: CLIENT_ID,
-	});
+	const tokenData = await postTokenRequest(
+		TOKEN_URL,
+		{
+			grant_type: "refresh_token",
+			refresh_token: credentials.refresh,
+			client_id: CLIENT_ID,
+		},
+		{ contentType: "form" },
+	);
 
 	const access = tokenData.access_token as string;
 	const refresh = tokenData.refresh_token as string;

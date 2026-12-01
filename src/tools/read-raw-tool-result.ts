@@ -117,21 +117,36 @@ function buildSearchOutput(candidate: RawOutputCandidate, query: string, offset:
 	let position = lowerRaw.indexOf(lowerQuery, clampOffset(offset, raw.length));
 	let returnedChars = 0;
 	const snippets: string[] = [];
+	let nextOffset: number | undefined;
 
+	// Merge overlapping match windows so clustered occurrences do not emit duplicate snippets.
 	while (position !== -1 && returnedChars < limit) {
 		const start = Math.max(0, position - SEARCH_SNIPPET_RADIUS_CHARS);
-		const end = Math.min(raw.length, position + query.length + SEARCH_SNIPPET_RADIUS_CHARS);
+		let end = Math.min(raw.length, position + query.length + SEARCH_SNIPPET_RADIUS_CHARS);
+		let nextPos = lowerRaw.indexOf(lowerQuery, position + lowerQuery.length);
+		while (nextPos !== -1 && nextPos - SEARCH_SNIPPET_RADIUS_CHARS <= end && end - start < limit) {
+			end = Math.min(raw.length, nextPos + query.length + SEARCH_SNIPPET_RADIUS_CHARS);
+			nextPos = lowerRaw.indexOf(lowerQuery, nextPos + lowerQuery.length);
+		}
+
 		const block = `--- MATCH chars ${start}-${end} ---\n${raw.slice(start, end)}`;
 		const remainingChars = limit - returnedChars;
 
 		snippets.push(block.slice(0, remainingChars));
 		returnedChars += Math.min(block.length, remainingChars);
-		position = lowerRaw.indexOf(lowerQuery, position + lowerQuery.length);
+		position = nextPos;
 	}
+
+	if (position !== -1) {
+		nextOffset = position;
+	}
+
+	const continuation =
+		nextOffset !== undefined ? `\nMore matches available: yes (continue with offset: ${nextOffset})` : "";
 
 	return `${outputHeader(candidate, "search")}
 Query: ${JSON.stringify(query)}
-Returned snippets: ${snippets.length}
+Returned snippets: ${snippets.length}${continuation}
 
 ${snippets.length > 0 ? snippets.join("\n\n") : "No matches found."}`;
 }

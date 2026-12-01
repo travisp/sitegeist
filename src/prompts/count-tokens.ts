@@ -2,11 +2,14 @@
 /**
  * Count tokens in system prompts using Anthropic's token counter API
  */
+import { pathToFileURL } from "node:url";
 import {
 	ARTIFACTS_RUNTIME_PROVIDER_DESCRIPTION_RO,
 	ARTIFACTS_RUNTIME_PROVIDER_DESCRIPTION_RW,
-	ARTIFACTS_TOOL_DESCRIPTION,
 	ATTACHMENTS_RUNTIME_DESCRIPTION,
+} from "@earendil-works/pi-web-ui";
+import {
+	ARTIFACTS_TOOL_DESCRIPTION,
 	EXTRACT_DOCUMENT_DESCRIPTION,
 } from "../../node_modules/@earendil-works/pi-web-ui/dist/prompts/prompts.js";
 import {
@@ -30,17 +33,14 @@ const runtimeProviders = [
 	{ name: "NAVIGATE", description: NAVIGATE_RUNTIME_PROVIDER_DESCRIPTION },
 ];
 
-const anthropicApiKey = process.env.ANTHROPIC_API_KEY;
-
-if (!anthropicApiKey) {
-	console.error("Error: ANTHROPIC_API_KEY environment variable not set");
-	process.exit(1);
+export interface AnthropicToolDefinition {
+	name: string;
+	description: string;
+	input_schema: Record<string, unknown>;
 }
 
-const ANTHROPIC_API_KEY = anthropicApiKey;
-
 // Tool definitions matching sidepanel.ts
-export const TOOL_DEFINITIONS = [
+export const TOOL_DEFINITIONS: AnthropicToolDefinition[] = [
 	{
 		name: "artifacts",
 		description: ARTIFACTS_TOOL_DESCRIPTION([
@@ -50,10 +50,10 @@ export const TOOL_DEFINITIONS = [
 		input_schema: {
 			type: "object",
 			properties: {
-				action: {
+				command: {
 					type: "string",
-					enum: ["createOrUpdate", "get", "delete", "list"],
-					description: "Action to perform",
+					enum: ["create", "update", "rewrite", "get", "delete", "logs"],
+					description: "Command to perform",
 				},
 				filename: {
 					type: "string",
@@ -61,14 +61,18 @@ export const TOOL_DEFINITIONS = [
 				},
 				content: {
 					type: "string",
-					description: "Content of the artifact. For binary files, provide a base64-encoded string.",
+					description: "Content of the artifact (for create/rewrite)",
 				},
-				mimeType: {
+				old_str: {
 					type: "string",
-					description: "MIME type of the artifact (e.g., 'image/png' for PNG images). Required for binary files.",
+					description: "Existing string to replace (for update)",
+				},
+				new_str: {
+					type: "string",
+					description: "Replacement string (for update)",
 				},
 			},
-			required: ["action"],
+			required: ["command", "filename"],
 		},
 	},
 	{
@@ -85,18 +89,14 @@ export const TOOL_DEFINITIONS = [
 					type: "boolean",
 					description: "Set to true to open URL in a new tab instead of current tab",
 				},
-				history: {
-					type: "string",
-					enum: ["back", "forward"],
-					description: "Navigate browser history (back or forward)",
-				},
 				listTabs: {
 					type: "boolean",
-					description: "Set to true to list all open tabs",
+					description: "Set to true to list tabs in the working window",
 				},
 				switchToTab: {
 					type: "number",
-					description: "Tab ID to switch to (get IDs from listTabs)",
+					description:
+						"Tab ID in the working window (get IDs from listTabs); selects the tab without focusing the window",
 				},
 			},
 		},
@@ -135,6 +135,31 @@ export const TOOL_DEFINITIONS = [
 		},
 	},
 	{
+		name: "read_raw_tool_result",
+		description:
+			"Read or search raw preserved output from a previous compacted REPL result or page research transcript.",
+		input_schema: {
+			type: "object",
+			properties: {
+				toolCallId: { type: "string" },
+				query: { type: "string" },
+				offset: { type: "number" },
+				limit: { type: "number" },
+			},
+		},
+	},
+	{
+		name: "research_page",
+		description: "Inspect the current page in read-only mode to understand UI controls, dialogs, and structure.",
+		input_schema: {
+			type: "object",
+			properties: {
+				question: { type: "string", description: "What to investigate on the current page" },
+			},
+			required: ["question"],
+		},
+	},
+	{
 		name: "skill",
 		description: SKILL_TOOL_DESCRIPTION,
 		input_schema: {
@@ -142,7 +167,7 @@ export const TOOL_DEFINITIONS = [
 			properties: {
 				action: {
 					type: "string",
-					enum: ["get", "list", "create", "update", "patch", "delete"],
+					enum: ["get", "list", "create", "rewrite", "update", "delete"],
 					description: "Action to perform",
 				},
 				name: {
@@ -159,11 +184,11 @@ export const TOOL_DEFINITIONS = [
 				},
 				data: {
 					type: "object",
-					description: "Skill data (for create/update actions)",
+					description: "Skill data (for create/rewrite actions)",
 				},
-				patches: {
+				updates: {
 					type: "object",
-					description: "Patches to apply (for patch action)",
+					description: "Field replacements to apply (for update action)",
 				},
 			},
 			required: ["action"],
@@ -183,20 +208,48 @@ export const TOOL_DEFINITIONS = [
 			required: ["url"],
 		},
 	},
+	{
+		name: "extract_image",
+		description: "Extract images from the current page via CSS selector or visible tab screenshot.",
+		input_schema: {
+			type: "object",
+			properties: {
+				mode: { type: "string", enum: ["selector", "screenshot"] },
+				selector: { type: "string" },
+				maxWidth: { type: "number" },
+			},
+			required: ["mode"],
+		},
+	},
 ];
+
+interface TokenCountRequest {
+	model: string;
+	system: string;
+	messages: Array<{ role: "user"; content: string }>;
+	tools?: AnthropicToolDefinition[];
+}
 
 interface TokenCountResponse {
 	input_tokens: number;
 }
 
-async function countTokens(system: string, message?: string, tools?: any[]): Promise<number> {
-	const body: any = {
-		model: "claude-3-5-sonnet-20241022",
+const DEFAULT_MODEL = "claude-sonnet-4-6";
+const PROBE_MESSAGE = "test";
+
+async function countTokens(
+	apiKey: string,
+	system: string,
+	message = PROBE_MESSAGE,
+	tools?: AnthropicToolDefinition[],
+): Promise<number> {
+	const body: TokenCountRequest = {
+		model: DEFAULT_MODEL,
 		system,
 		messages: [
 			{
 				role: "user",
-				content: message || "test",
+				content: message,
 			},
 		],
 	};
@@ -209,7 +262,7 @@ async function countTokens(system: string, message?: string, tools?: any[]): Pro
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
-			"x-api-key": ANTHROPIC_API_KEY,
+			"x-api-key": apiKey,
 			"anthropic-version": "2023-06-01",
 		},
 		body: JSON.stringify(body),
@@ -225,7 +278,14 @@ async function countTokens(system: string, message?: string, tools?: any[]): Pro
 }
 
 async function main() {
-	console.log("Counting tokens in prompts...\n");
+	const apiKey = process.env.ANTHROPIC_API_KEY;
+	if (!apiKey) {
+		console.error("Error: ANTHROPIC_API_KEY environment variable not set");
+		process.exitCode = 1;
+		return;
+	}
+
+	console.log(`Counting tokens in prompts using ${DEFAULT_MODEL}...\n`);
 	console.log("NOTE: These counts reflect base token usage.");
 	console.log("Actual production usage may be higher due to:");
 	console.log("- Prompt caching overhead (reported as cache writes)");
@@ -235,28 +295,33 @@ async function main() {
 	const tools = TOOL_DEFINITIONS;
 
 	console.log("=== System Prompt ===");
-	const systemTokens = await countTokens(SYSTEM_PROMPT);
+	const systemTokens = await countTokens(apiKey, SYSTEM_PROMPT, PROBE_MESSAGE);
 	console.log(`SYSTEM_PROMPT: ${systemTokens.toLocaleString()} tokens\n`);
 
 	console.log("=== System + Tools ===");
-	const systemPlusToolsTokens = await countTokens(SYSTEM_PROMPT, "hi", tools);
+	const systemPlusToolsTokens = await countTokens(apiKey, SYSTEM_PROMPT, PROBE_MESSAGE, tools);
 	console.log(`SYSTEM_PROMPT + all tools: ${systemPlusToolsTokens.toLocaleString()} tokens`);
 	console.log(`Tools overhead: ${(systemPlusToolsTokens - systemTokens).toLocaleString()} tokens\n`);
 
 	console.log("=== Individual Tool Descriptions ===");
 	for (const tool of tools) {
-		const tokens = await countTokens(tool.description);
+		const tokens = await countTokens(apiKey, tool.description);
 		console.log(`${tool.name}: ${tokens.toLocaleString()} tokens`);
 	}
 
 	console.log("\n=== Runtime Provider Descriptions ===");
 	for (const provider of runtimeProviders) {
-		const tokens = await countTokens(provider.description);
+		const tokens = await countTokens(apiKey, provider.description);
 		console.log(`${provider.name}: ${tokens.toLocaleString()} tokens`);
 	}
 
-	console.log(`\n=== Total ===`);
+	console.log("\n=== Total ===");
 	console.log(`Complete agent setup: ${systemPlusToolsTokens.toLocaleString()} tokens`);
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	main().catch((error) => {
+		console.error("Token count failed:", error);
+		process.exitCode = 1;
+	});
+}

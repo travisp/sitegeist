@@ -10,6 +10,13 @@ export type DailyCostAggregate = {
 	// }
 };
 
+function toLocalDateKey(date: Date): string {
+	const year = date.getFullYear();
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
 export class CostStore {
 	private backend!: StorageBackend;
 	private readonly storeName = "daily_costs";
@@ -30,7 +37,8 @@ export class CostStore {
 	 * Record cost atomically - prevents race conditions.
 	 */
 	async recordCost(provider: string, modelId: string, cost: number): Promise<void> {
-		const today = new Date().toISOString().split("T")[0];
+		if (!Number.isFinite(cost) || cost <= 0) return;
+		const today = toLocalDateKey(new Date());
 
 		// Use transaction for atomic read-modify-write
 		await this.backend.transaction([this.storeName], "readwrite", async (tx) => {
@@ -114,8 +122,8 @@ export class CostStore {
 	 */
 	async getCostsByDateRange(start: Date, end: Date): Promise<DailyCostAggregate[]> {
 		const allDays = await this.getAll();
-		const startStr = start.toISOString().split("T")[0];
-		const endStr = end.toISOString().split("T")[0];
+		const startStr = toLocalDateKey(start);
+		const endStr = toLocalDateKey(end);
 
 		return allDays.filter((day) => day.date >= startStr && day.date <= endStr);
 	}

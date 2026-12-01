@@ -47,7 +47,10 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 	private activeSandboxIds: Set<string> = new Set();
 	private sandboxAbortSignals = new Map<string, AbortSignal>();
 
-	constructor(private sharedProviders: SandboxRuntimeProvider[]) {}
+	constructor(
+		private sharedProviders: SandboxRuntimeProvider[],
+		private frameProviders: SandboxRuntimeProvider[] = sharedProviders,
+	) {}
 
 	getData(): Record<string, unknown> {
 		return {};
@@ -84,7 +87,9 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 				...args: Args
 			): Promise<Awaited<Result>> => {
 				if (typeof func !== "function") {
-					throw new Error("browserjs() requires a function");
+					throw new Error(
+						frameId === 0 ? "browserjs() requires a function" : "browserjs.inFrame() requires a function",
+					);
 				}
 				return request<Awaited<Result>>({
 					type: "browser-js",
@@ -166,13 +171,18 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 			const skillLibrary = skills.map((skill) => skill.library).join("\n\n");
 			const args: unknown[] = JSON.parse(message.args);
 
+			if (abortSignal?.aborted) {
+				throw new Error("Script execution was cancelled");
+			}
+
 			sandboxId = `browserjs_${crypto.randomUUID()}`;
 			pageConsoleProvider = new ConsoleRuntimeProvider();
 			this.activeSandboxIds.add(sandboxId);
+			const contextProviders = frameId === 0 ? this.sharedProviders : this.frameProviders;
 			const wrapperCode = buildWrapperCode(
 				message.code,
 				skillLibrary,
-				[pageConsoleProvider, ...this.sharedProviders],
+				[pageConsoleProvider, ...contextProviders],
 				sandboxId,
 				args,
 			);
@@ -199,6 +209,9 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 				messaging: true,
 				csp: "script-src 'unsafe-eval' 'unsafe-inline'; connect-src 'none'; img-src 'none'; media-src 'none'; frame-src 'none'; font-src 'none'; object-src 'none'; default-src 'none';",
 			});
+			if (abortSignal?.aborted) {
+				throw new Error("Script execution was cancelled");
+			}
 			const injectionConfig: chrome.userScripts.UserScriptInjection & { executionId?: string } = {
 				js: [{ code: wrapperCode }],
 				target: { tabId: tab.id, frameIds: [frameId] },
@@ -219,6 +232,9 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 			if (injection.error !== undefined) throw new Error(injection.error);
 
 			const result = injection.result;
+			if (!result || typeof result !== "object") {
+				throw new Error("Script execution returned no result");
+			}
 			respond({
 				success: result.success,
 				result: result.lastValue,

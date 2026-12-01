@@ -15,7 +15,6 @@ const CLIENT_ID = decode("OWQxYzI1MGEtZTYxYi00NGQ5LTg4ZWQtNTk0NGQxOTYyZjVl");
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 const TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
 const REDIRECT_URI = "http://localhost:53692/callback";
-const REDIRECT_HOST = "localhost:53692";
 const SCOPES =
 	"org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 
@@ -23,7 +22,7 @@ const SCOPES =
  * Run the Anthropic OAuth login flow in the browser.
  * Opens a tab for the user to authenticate, watches for the redirect.
  */
-export async function loginAnthropic(): Promise<OAuthCredentials> {
+export async function loginAnthropic(signal?: AbortSignal): Promise<OAuthCredentials> {
 	const { verifier, challenge } = await generatePKCE();
 
 	const authParams = new URLSearchParams({
@@ -37,7 +36,15 @@ export async function loginAnthropic(): Promise<OAuthCredentials> {
 		state: verifier,
 	});
 
-	const redirectUrl = await waitForOAuthRedirect(`${AUTHORIZE_URL}?${authParams.toString()}`, REDIRECT_HOST);
+	const redirectUrl = await waitForOAuthRedirect(`${AUTHORIZE_URL}?${authParams.toString()}`, REDIRECT_URI, {
+		signal,
+	});
+
+	const oauthError = redirectUrl.searchParams.get("error");
+	if (oauthError) {
+		const description = redirectUrl.searchParams.get("error_description");
+		throw new Error(`OAuth login failed: ${oauthError}${description ? `: ${description}` : ""}`);
+	}
 
 	const code = redirectUrl.searchParams.get("code");
 	const state = redirectUrl.searchParams.get("state");
@@ -46,14 +53,18 @@ export async function loginAnthropic(): Promise<OAuthCredentials> {
 	if (!state) throw new Error("Missing state in redirect");
 	if (state !== verifier) throw new Error("OAuth state mismatch");
 
-	const tokenData = await postTokenRequest(TOKEN_URL, {
-		grant_type: "authorization_code",
-		client_id: CLIENT_ID,
-		code,
-		state,
-		redirect_uri: REDIRECT_URI,
-		code_verifier: verifier,
-	});
+	const tokenData = await postTokenRequest(
+		TOKEN_URL,
+		{
+			grant_type: "authorization_code",
+			client_id: CLIENT_ID,
+			code,
+			state,
+			redirect_uri: REDIRECT_URI,
+			code_verifier: verifier,
+		},
+		{ signal },
+	);
 
 	const access = tokenData.access_token as string;
 	const refresh = tokenData.refresh_token as string;

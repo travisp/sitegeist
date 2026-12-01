@@ -25,6 +25,7 @@ export class ApiKeyOrOAuthDialog extends DialogBase {
 	private oauthStatus: "idle" | "logging-in" | "error" = "idle";
 	private oauthError = "";
 	private deviceCode: string | null = null;
+	private loginController?: AbortController;
 
 	protected modalWidth = "min(500px, 90vw)";
 	protected modalHeight = "auto";
@@ -57,9 +58,13 @@ export class ApiKeyOrOAuthDialog extends DialogBase {
 	override disconnectedCallback() {
 		super.disconnectedCallback();
 		if (this.checkInterval) clearInterval(this.checkInterval);
+		this.loginController?.abort();
+		this.loginController = undefined;
 	}
 
 	override close() {
+		this.loginController?.abort();
+		this.loginController = undefined;
 		super.close();
 		if (this.resolvePromise) {
 			this.resolvePromise(false);
@@ -67,6 +72,9 @@ export class ApiKeyOrOAuthDialog extends DialogBase {
 	}
 
 	private async handleOAuthLogin() {
+		this.loginController?.abort();
+		const controller = new AbortController();
+		this.loginController = controller;
 		this.oauthStatus = "logging-in";
 		this.oauthError = "";
 		this.deviceCode = null;
@@ -75,10 +83,14 @@ export class ApiKeyOrOAuthDialog extends DialogBase {
 		try {
 			const storage = getAppStorage();
 
-			const credentials = await oauthLogin(this.provider as OAuthProviderId, (info) => {
-				this.deviceCode = info.userCode;
-				this.requestUpdate();
-			});
+			const credentials = await oauthLogin(
+				this.provider as OAuthProviderId,
+				(info) => {
+					this.deviceCode = info.userCode;
+					this.requestUpdate();
+				},
+				controller.signal,
+			);
 
 			await storage.providerKeys.set(this.provider, serializeOAuthCredentials(credentials));
 
@@ -91,6 +103,10 @@ export class ApiKeyOrOAuthDialog extends DialogBase {
 			this.oauthError = error instanceof Error ? error.message : "Login failed";
 			this.deviceCode = null;
 			this.requestUpdate();
+		} finally {
+			if (this.loginController === controller) {
+				this.loginController = undefined;
+			}
 		}
 	}
 

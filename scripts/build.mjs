@@ -15,28 +15,28 @@ mkdirSync(outDir, { recursive: true });
 
 const buildOptions = createBuildOptions(isWatch);
 
-// Get all files from static directory
-const getStaticFiles = () => {
-	return readdirSync(staticDir).map((file) => join("static", file));
+// Copy all non-manifest files from static/ directory recursively (platform-independent)
+const copyStaticDir = (sourceDir, destDir, isRoot) => {
+	mkdirSync(destDir, { recursive: true });
+	for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
+		if (isRoot && entry.name.startsWith("manifest.")) continue;
+		const source = join(sourceDir, entry.name);
+		const destination = join(destDir, entry.name);
+		if (entry.isDirectory()) {
+			copyStaticDir(source, destination, false);
+		} else if (entry.isFile()) {
+			copyFileSync(source, destination);
+		}
+	}
 };
 
 const copyStatic = () => {
 	// Use browser-specific manifest
-	const manifestSource = join(packageRoot, `static/manifest.${targetBrowser}.json`);
+	const manifestSource = join(staticDir, `manifest.${targetBrowser}.json`);
 	const manifestDest = join(outDir, "manifest.json");
 	copyFileSync(manifestSource, manifestDest);
 
-	// Copy all files from static/ directory (except manifest files)
-	const staticFiles = getStaticFiles();
-	for (const relative of staticFiles) {
-		const filename = relative.replace("static/", "");
-		// Skip manifest files - we already copied the correct one above
-		if (filename.startsWith("manifest.")) continue;
-
-		const source = join(packageRoot, relative);
-		const destination = join(outDir, filename);
-		copyFileSync(source, destination);
-	}
+	copyStaticDir(staticDir, outDir, true);
 
 	// Copy PDF.js worker from node_modules (check both local and monorepo root)
 	let pdfWorkerSource = join(packageRoot, "node_modules/pdfjs-dist/build/pdf.worker.min.mjs");
@@ -57,21 +57,19 @@ const run = async () => {
 		await ctx.watch();
 		copyStatic();
 
-		// Watch the entire static directory
+		// Watch the entire static directory once; handle both "change" and atomic-save "rename" events.
+		let copyTimer;
 		watch(staticDir, { recursive: true }, (eventType) => {
-			if (eventType === "change") {
-				console.log(`\nStatic files changed, copying...`);
-				copyStatic();
-			}
-		});
-
-		// Watch the manifest file for the target browser
-		const manifestSource = join(packageRoot, `static/manifest.${targetBrowser}.json`);
-		watch(manifestSource, (eventType) => {
-			if (eventType === "change") {
-				console.log(`\nManifest changed, copying...`);
-				copyStatic();
-			}
+			if (eventType !== "change" && eventType !== "rename") return;
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
+				try {
+					console.log("\nStatic files changed, copying...");
+					copyStatic();
+				} catch (error) {
+					console.error("Failed to copy static files:", error);
+				}
+			}, 50);
 		});
 
 		process.stdout.write("Watching for changes...\n");

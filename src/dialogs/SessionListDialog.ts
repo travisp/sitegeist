@@ -24,6 +24,7 @@ export class SitegeistSessionListDialog extends DialogBase {
 
 	private onSelectCallback?: (sessionId: string) => void;
 	private onDeleteCallback?: (sessionId: string) => void;
+	private onDeletedImmediateCallback?: (sessionId: string) => void | Promise<void>;
 	private deletedSessions = new Set<string>();
 	private closedViaSelection = false;
 
@@ -49,10 +50,15 @@ export class SitegeistSessionListDialog extends DialogBase {
 		}
 	};
 
-	static async open(onSelect: (sessionId: string) => void, onDelete?: (sessionId: string) => void) {
+	static async open(
+		onSelect: (sessionId: string) => void,
+		onDelete?: (sessionId: string) => void,
+		onDeletedImmediate?: (sessionId: string) => void | Promise<void>,
+	) {
 		const dialog = new SitegeistSessionListDialog();
 		dialog.onSelectCallback = onSelect;
 		dialog.onDeleteCallback = onDelete;
+		dialog.onDeletedImmediateCallback = onDeletedImmediate;
 		dialog.open();
 		await dialog.loadSessionsAndLocks();
 	}
@@ -83,6 +89,11 @@ export class SitegeistSessionListDialog extends DialogBase {
 	private async handleDelete(sessionId: string, event: Event) {
 		event.stopPropagation();
 
+		if (this.isSessionLocked(sessionId)) {
+			alert("Cannot delete a session currently open in another window.");
+			return;
+		}
+
 		if (!confirm(i18n("Delete this session?"))) {
 			return;
 		}
@@ -91,6 +102,7 @@ export class SitegeistSessionListDialog extends DialogBase {
 			const storage = getAppStorage();
 			if (!storage.sessions) return;
 
+			await this.onDeletedImmediateCallback?.(sessionId);
 			await storage.sessions.deleteSession(sessionId);
 			await this.loadSessionsAndLocks();
 
@@ -218,16 +230,19 @@ export class SitegeistSessionListDialog extends DialogBase {
 	}
 
 	private async handleDeleteAll() {
-		if (this.sessions.length === 0) {
+		const deletableSessions = this.sessions.filter((s) => !this.isSessionLocked(s.id));
+		if (deletableSessions.length === 0) {
 			alert(i18n("No sessions to delete"));
 			return;
 		}
 
+		const lockedCount = this.sessions.length - deletableSessions.length;
+		const suffix = lockedCount > 0 ? ` (${lockedCount} locked in another window will be skipped)` : "";
 		const confirmed = confirm(
-			i18n(`Delete ALL {count} sessions? This cannot be undone!`).replace(
+			`${i18n(`Delete ALL {count} sessions? This cannot be undone!`).replace(
 				"{count}",
-				this.sessions.length.toString(),
-			),
+				deletableSessions.length.toString(),
+			)}${suffix}`,
 		);
 
 		if (!confirmed) return;
@@ -236,7 +251,8 @@ export class SitegeistSessionListDialog extends DialogBase {
 			const storage = getAppStorage();
 			if (!storage.sessions) return;
 
-			for (const session of this.sessions) {
+			for (const session of deletableSessions) {
+				await this.onDeletedImmediateCallback?.(session.id);
 				await storage.sessions.deleteSession(session.id);
 				this.deletedSessions.add(session.id);
 			}
@@ -253,7 +269,7 @@ export class SitegeistSessionListDialog extends DialogBase {
 		cutoffDate.setDate(cutoffDate.getDate() - days);
 		const cutoffISO = cutoffDate.toISOString();
 
-		const oldSessions = this.sessions.filter((s) => s.lastModified < cutoffISO);
+		const oldSessions = this.sessions.filter((s) => s.lastModified < cutoffISO && !this.isSessionLocked(s.id));
 
 		if (oldSessions.length === 0) {
 			alert(i18n(`No sessions older than {days} days`).replace("{days}", days.toString()));
@@ -273,6 +289,7 @@ export class SitegeistSessionListDialog extends DialogBase {
 			if (!storage.sessions) return;
 
 			for (const session of oldSessions) {
+				await this.onDeletedImmediateCallback?.(session.id);
 				await storage.sessions.deleteSession(session.id);
 				this.deletedSessions.add(session.id);
 			}
@@ -285,25 +302,33 @@ export class SitegeistSessionListDialog extends DialogBase {
 	}
 
 	private async handleImport() {
-		try {
-			const input = document.createElement("input");
-			input.type = "file";
-			input.accept = "application/json";
-			input.onchange = async (e: Event) => {
+		const input = document.createElement("input");
+		input.type = "file";
+		input.accept = "application/json";
+		input.onchange = async (e: Event) => {
+			try {
 				const file = (e.target as HTMLInputElement).files?.[0];
 				if (!file) return;
 
 				const text = await file.text();
-				const importData = JSON.parse(text);
+				const importData: unknown = JSON.parse(text);
 
-				// Import expects array of ExportedSession
-				const sessionsToImport: ExportedSession[] = importData;
-
-				// Validate format
-				if (!sessionsToImport.every((s) => s.session && s.metadata)) {
+				// Validate format: expects an array of ExportedSession objects
+				if (
+					!Array.isArray(importData) ||
+					!importData.every(
+						(s): s is ExportedSession =>
+							Boolean(s) &&
+							typeof s === "object" &&
+							"session" in s &&
+							"metadata" in s &&
+							Boolean(s.session && s.metadata),
+					)
+				) {
 					alert(i18n("Invalid import file format"));
 					return;
 				}
+				const sessionsToImport: ExportedSession[] = importData;
 
 				const storage = getAppStorage();
 				if (!storage.sessions) return;
@@ -369,12 +394,12 @@ export class SitegeistSessionListDialog extends DialogBase {
 
 				alert(message);
 				await this.loadSessionsAndLocks();
-			};
-			input.click();
-		} catch (err) {
-			console.error("Failed to import sessions:", err);
-			alert(i18n("Import failed. Check console for details."));
-		}
+			} catch (err) {
+				console.error("Failed to import sessions:", err);
+				alert(i18n("Import failed. Check console for details."));
+			}
+		};
+		input.click();
 	}
 
 	protected override renderContent() {
@@ -556,17 +581,21 @@ export class SitegeistSessionListDialog extends DialogBase {
 															<line x1="12" y1="15" x2="12" y2="3"></line>
 														</svg>
 													</button>
-													<button
-														class="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-destructive/10 text-destructive transition-opacity"
-														@click=${(e: Event) => this.handleDelete(session.id, e)}
-														title=${i18n("Delete")}
-													>
-														<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-															<path d="M3 6h18"></path>
-															<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
-															<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
-														</svg>
-													</button>
+													${
+														!isLocked
+															? html`<button
+																class="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-destructive/10 text-destructive transition-opacity"
+																@click=${(e: Event) => this.handleDelete(session.id, e)}
+																title=${i18n("Delete")}
+															>
+																<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+																	<path d="M3 6h18"></path>
+																	<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+																	<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+																</svg>
+															</button>`
+															: ""
+													}
 												</div>
 											</div>
 										`;

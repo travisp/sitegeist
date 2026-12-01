@@ -54,14 +54,15 @@ export function getOAuthProviderName(provider: OAuthProviderId): string {
 export async function oauthLogin(
 	provider: OAuthProviderId,
 	onDeviceCode: DeviceCodeCallback,
+	signal?: AbortSignal,
 ): Promise<OAuthCredentials> {
 	switch (provider) {
 		case "anthropic":
-			return loginAnthropic();
+			return loginAnthropic(signal);
 		case "openai-codex":
-			return loginOpenAICodex();
+			return loginOpenAICodex(signal);
 		case "github-copilot":
-			return loginGitHubCopilot(onDeviceCode);
+			return loginGitHubCopilot(onDeviceCode, signal);
 	}
 }
 

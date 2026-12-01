@@ -176,9 +176,11 @@ export class CostsTab extends SettingsTab {
 					"rgb(236, 72, 153)", // pink
 				];
 
-				// Create dataset for each model
+				// Create dataset for each model (split at the first colon so model IDs containing ':' stay intact)
 				const datasets = Array.from(modelKeys).map((modelKey, index) => {
-					const [provider, modelId] = modelKey.split(":");
+					const sep = modelKey.indexOf(":");
+					const provider = sep === -1 ? modelKey : modelKey.slice(0, sep);
+					const modelId = sep === -1 ? "" : modelKey.slice(sep + 1);
 					return {
 						label: modelKey,
 						data: dailyCosts.map((day) => day.byProvider[provider]?.[modelId] || 0),
@@ -190,6 +192,10 @@ export class CostsTab extends SettingsTab {
 					type: "bar",
 					data: {
 						labels: dailyCosts.map((d) => {
+							const parts = d.date.split("-");
+							if (parts.length === 3) {
+								return `${Number(parts[1])}/${Number(parts[2])}`;
+							}
 							const date = new Date(d.date);
 							return `${date.getMonth() + 1}/${date.getDate()}`;
 						}),

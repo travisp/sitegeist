@@ -45,13 +45,15 @@ type SessionServices = {
 /** Owns transcript checkpoints, costs, and persistence for exactly one agent. */
 export class Session {
 	id: string | undefined;
-	title: string;
+	private _title: string;
 	readonly compaction: ConversationCompaction;
 	private readonly saves: SaveScheduler;
 	readonly skills = new SkillDisclosure();
 	private readonly persist: boolean;
 	private compacting = false;
 	private manualCompactionAbort?: AbortController;
+	private dirty = false;
+	private deleted = false;
 
 	constructor(
 		readonly agent: Agent,
@@ -59,7 +61,7 @@ export class Session {
 		options: SessionOptions = {},
 	) {
 		this.id = options.id;
-		this.title = options.title ?? "";
+		this._title = options.title ?? "";
 		this.persist = options.persist !== false;
 		this.saves = new SaveScheduler(() => this.save());
 		this.compaction = new ConversationCompaction({
@@ -74,8 +76,11 @@ export class Session {
 			onCompacted: async (message) => {
 				agent.state.messages = [...agent.state.messages, message];
 				this.skills.clear();
-				if (this.persist) {
-					await this.recordCost(message.provider, message.modelId, message.usage.cost.total);
+				if (this.persist && !this.deleted) {
+					this.dirty = true;
+					if (Number.isFinite(message.usage.cost.total)) {
+						await this.recordCost(message.provider, message.modelId, message.usage.cost.total);
+					}
 					await this.flush();
 				}
 				services.onChange();
@@ -87,16 +92,43 @@ export class Session {
 		};
 	}
 
+	get title(): string {
+		return this._title;
+	}
+
+	set title(value: string) {
+		if (value !== this._title) {
+			this._title = value;
+			this.dirty = true;
+		}
+	}
+
 	get isCompacting(): boolean {
 		return this.compacting;
 	}
 
+	markDirty(): void {
+		if (!this.deleted) this.dirty = true;
+	}
+
+	async markDeleted(): Promise<void> {
+		this.deleted = true;
+		this.dirty = false;
+		await this.saves.cancel();
+	}
+
 	async compact(): Promise<boolean> {
-		this.manualCompactionAbort = new AbortController();
-		try {
+		if (this.manualCompactionAbort) {
 			return await this.compaction.compact(true, this.manualCompactionAbort.signal);
+		}
+		const controller = new AbortController();
+		this.manualCompactionAbort = controller;
+		try {
+			return await this.compaction.compact(true, controller.signal);
 		} finally {
-			this.manualCompactionAbort = undefined;
+			if (this.manualCompactionAbort === controller) {
+				this.manualCompactionAbort = undefined;
+			}
 		}
 	}
 
@@ -105,6 +137,12 @@ export class Session {
 	}
 
 	flush(): Promise<void> {
+		if (this.deleted) return Promise.resolve();
+		return this.saves.flush();
+	}
+
+	flushIfDirty(): Promise<void> {
+		if (this.deleted || !this.dirty) return Promise.resolve();
 		return this.saves.flush();
 	}
 
@@ -114,21 +152,29 @@ export class Session {
 			// Schedule the final UI notification without making this listener wait for itself.
 			void this.agent.waitForIdle().then(() => this.services.onChange());
 		}
-		if (!this.persist) return;
+		if (!this.persist || this.deleted) {
+			this.services.onChange();
+			return;
+		}
 		const { messages } = this.agent.state;
 		if (event.type === "message_end" && event.message.role === "assistant" && event.message.usage.cost.total > 0) {
 			await this.recordCost(event.message.provider, event.message.model, event.message.usage.cost.total);
 		}
 		if (messages.some(isUserMessage)) {
-			if (!this.title) this.title = generateTitle(messages);
+			if (!this._title) this._title = generateTitle(messages);
 			if (!this.id) {
 				this.id = crypto.randomUUID();
 				this.services.onCreated(this.id);
 			}
 		}
 		if (this.id) {
-			if (event.type === "message_update") this.saves.checkpoint();
-			else if (event.type === "message_end" || event.type === "agent_end") await this.flush();
+			if (event.type === "message_update") {
+				this.dirty = true;
+				this.saves.checkpoint();
+			} else if (event.type === "message_end" || event.type === "agent_end") {
+				this.dirty = true;
+				await this.flush();
+			}
 		}
 		this.services.onChange();
 	}
@@ -142,8 +188,11 @@ export class Session {
 	}
 
 	private async save(): Promise<void> {
-		if (!this.persist || !this.id || !this.title || !this.agent.state.messages.some(isUserMessage)) return;
-		const { id, title } = this;
+		if (this.deleted || !this.persist || !this.id || !this._title || !this.agent.state.messages.some(isUserMessage))
+			return;
+		this.dirty = false;
+		const id = this.id;
+		const title = this._title;
 		const { storage } = this.services;
 		try {
 			// Freeze the write before yielding; streaming can continue while IndexedDB is busy.

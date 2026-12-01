@@ -5,8 +5,13 @@
  * @returns URL to the favicon image
  */
 export function getFaviconUrl(domainPattern: string, size: number = 32): string {
-	// Extract base domain from pattern (remove wildcards and paths)
-	const domain = domainPattern.replace(/\*/g, "").split("/")[0];
+	// Extract base domain from pattern (remove scheme, wildcards, leading dots, and paths)
+	const domain = domainPattern
+		.trim()
+		.replace(/^https?:\/\//i, "")
+		.replace(/\*/g, "")
+		.replace(/^\.+/, "")
+		.split("/")[0];
 	// Use Google's favicon service
-	return `https://www.google.com/s2/favicons?domain=${domain}&sz=${size}`;
+	return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${size}`;
 }

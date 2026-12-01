@@ -71,7 +71,11 @@ export class SessionLocks {
 			if (windowId === undefined) throw new Error("Sidepanel connection closed before its request completed");
 			const { requestId } = request;
 			if (request.type === "getLockedSessions") {
-				return { type: "lockedSessions", requestId, locks: { ...this.locks } };
+				const activeLocks: Record<string, number> = {};
+				for (const [id, owner] of Object.entries(this.locks)) {
+					if (this.isOpen(owner)) activeLocks[id] = owner;
+				}
+				return { type: "lockedSessions", requestId, locks: activeLocks };
 			}
 
 			const { sessionId } = request;
@@ -79,7 +83,12 @@ export class SessionLocks {
 			if (ownerWindowId !== undefined && ownerWindowId !== windowId && this.isOpen(ownerWindowId)) {
 				return { type: "lockResult", requestId, sessionId, success: false, ownerWindowId };
 			}
-			const nextLocks = { ...this.locks, [sessionId]: windowId };
+			// Release any prior session held by this window so switching sessions does not leak locks.
+			const nextLocks: Record<string, number> = {};
+			for (const [id, owner] of Object.entries(this.locks)) {
+				if (owner !== windowId && this.isOpen(owner)) nextLocks[id] = owner;
+			}
+			nextLocks[sessionId] = windowId;
 			// Commit ownership only after persistence succeeds; a failed write grants nothing.
 			await this.persist(nextLocks);
 			this.locks = nextLocks;

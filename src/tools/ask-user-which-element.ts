@@ -183,21 +183,19 @@ async function createElementPickerOverlay(message?: string) {
 			while (current && current !== document.body) {
 				let selector = current.tagName.toLowerCase();
 
-				if (current.className && typeof current.className === "string") {
-					const classes = current.className.split(/\s+/).filter((c) => c && !c.startsWith("sitegeist-"));
-					if (classes.length > 0) {
-						selector += `.${classes.map((c) => CSS.escape(c)).join(".")}`;
-					}
+				const classes = Array.from(current.classList).filter((c) => c && !c.startsWith("sitegeist-"));
+				if (classes.length > 0) {
+					selector += `.${classes.map((c) => CSS.escape(c)).join(".")}`;
 				}
 
-				// Add nth-child if needed for uniqueness
+				// Add nth-of-type if needed for uniqueness among same-tag siblings
 				if (current.parentElement) {
 					const siblings = Array.from(current.parentElement.children).filter(
 						(el) => el.tagName === current!.tagName,
 					);
 					if (siblings.length > 1) {
 						const index = siblings.indexOf(current) + 1;
-						selector += `:nth-child(${index})`;
+						selector += `:nth-of-type(${index})`;
 					}
 				}
 
@@ -303,7 +301,8 @@ async function createElementPickerOverlay(message?: string) {
 			// Update tooltip
 			const tagName = element.tagName.toLowerCase();
 			const id = element.id ? `#${element.id}` : "";
-			const className = element.className ? `.${element.className.toString().split(/\s+/).join(".")}` : "";
+			const classList = Array.from(element.classList);
+			const className = classList.length > 0 ? `.${classList.join(".")}` : "";
 			tooltip.textContent = `${tagName}${id}${className}`;
 
 			// Position tooltip above or below element
@@ -327,84 +326,37 @@ async function createElementPickerOverlay(message?: string) {
 			return ancestors;
 		}
 
-		// Get all elements at a point (penetrating through covering elements like <a> tags)
-		function getAllElementsAtPoint(x: number, y: number): Element[] {
-			const elements: Element[] = [];
-			const elementsToHide: Array<{ element: HTMLElement; originalPointerEvents: string }> = [];
-			const seenElements = new Set<Element>();
-			const MAX_DEPTH = 50; // Prevent infinite loops
-			let iterations = 0;
-
-			try {
-				let element = document.elementFromPoint(x, y);
-
-				// Keep getting elements and temporarily hiding them to get elements beneath
-				while (element && element !== document.documentElement && element !== document.body) {
-					// Safety check: prevent infinite loops
-					if (iterations++ > MAX_DEPTH) {
-						console.warn("[select-element] Reached max depth, stopping element penetration");
-						break;
-					}
-
-					// Skip our overlay elements
-					if (element === overlay || overlay.contains(element) || element === banner || banner.contains(element)) {
-						break;
-					}
-
-					// Check if we've already seen this element (infinite loop protection)
-					if (seenElements.has(element)) {
-						console.warn("[select-element] Already seen element, stopping to prevent loop");
-						break;
-					}
-
-					seenElements.add(element);
-					elements.push(element);
-
-					// Hide this element temporarily and get the next one beneath it
-					if (element instanceof HTMLElement) {
-						const original = element.style.pointerEvents;
-						elementsToHide.push({ element, originalPointerEvents: original });
-						element.style.pointerEvents = "none";
-					}
-
-					const nextElement = document.elementFromPoint(x, y);
-
-					// If we get the same element back, we're stuck
-					if (nextElement === element) {
-						console.warn("[select-element] Got same element back, stopping");
-						break;
-					}
-
-					element = nextElement;
-				}
-
-				return elements;
-			} finally {
-				// Restore pointer events for all elements we modified
-				for (const { element, originalPointerEvents } of elementsToHide) {
-					element.style.pointerEvents = originalPointerEvents;
-				}
-			}
-		}
-
 		// Mouse move handler
 		function handleMouseMove(e: MouseEvent) {
 			if (!isSelecting) return;
 
-			// Get all elements at cursor position (penetrating through covering elements)
-			const elementsAtPoint = getAllElementsAtPoint(e.clientX, e.clientY);
-
-			if (elementsAtPoint.length === 0) {
+			const element = document.elementFromPoint(e.clientX, e.clientY);
+			if (
+				!element ||
+				element === document.documentElement ||
+				element === document.body ||
+				element === overlay ||
+				overlay.contains(element) ||
+				element === banner ||
+				banner.contains(element)
+			) {
 				return;
 			}
-
-			// Use the first (topmost) element as the current element
-			const element = elementsAtPoint[0];
 
 			// Reset to deepest element on mouse move
 			currentElement = element;
 			ancestorIndex = 0;
 			updateHighlight(element);
+		}
+
+		// Block page mousedown/pointerdown handlers so clicking a control to pick it does not trigger it
+		function handlePointerBlock(e: Event) {
+			if (!isSelecting) return;
+			if (e.target === banner || banner.contains(e.target as Node)) {
+				return;
+			}
+			e.preventDefault();
+			e.stopImmediatePropagation();
 		}
 
 		// Click handler
@@ -417,7 +369,7 @@ async function createElementPickerOverlay(message?: string) {
 			}
 
 			e.preventDefault();
-			e.stopPropagation();
+			e.stopImmediatePropagation();
 
 			// Use the currently highlighted element (after arrow key navigation)
 			// If no navigation happened, currentElement is the element under cursor
@@ -449,6 +401,8 @@ async function createElementPickerOverlay(message?: string) {
 		function cleanup() {
 			isSelecting = false;
 			document.removeEventListener("mousemove", handleMouseMove, true);
+			document.removeEventListener("mousedown", handlePointerBlock, true);
+			document.removeEventListener("pointerdown", handlePointerBlock, true);
 			document.removeEventListener("click", handleClick, true);
 			document.removeEventListener("keydown", handleKeyDown, true);
 			window.removeEventListener("sitegeist-element-cancel", handleCancel);
@@ -512,6 +466,8 @@ async function createElementPickerOverlay(message?: string) {
 
 		// Attach event listeners
 		document.addEventListener("mousemove", handleMouseMove, true);
+		document.addEventListener("mousedown", handlePointerBlock, true);
+		document.addEventListener("pointerdown", handlePointerBlock, true);
 		document.addEventListener("click", handleClick, true);
 		document.addEventListener("keydown", handleKeyDown, true);
 	});
@@ -569,11 +525,14 @@ export class AskUserWhichElementTool implements AgentTool<typeof selectElementSc
 
 					// Race execution against abort signal
 					if (signal) {
+						let onAbort: (() => void) | undefined;
 						const abortPromise = new Promise<never>((_, reject) => {
 							if (signal.aborted) {
 								reject(new Error("Aborted"));
 							} else {
-								signal.addEventListener("abort", () => {
+								onAbort = () => {
+									// Suppress late rejection from executePromise after abort wins the race
+									void executePromise.catch(() => {});
 									// Try to cleanup overlay when aborted
 									const cleanupCode = `window.dispatchEvent(new CustomEvent("sitegeist-element-cancel"));`;
 									chrome.userScripts
@@ -587,10 +546,17 @@ export class AskUserWhichElementTool implements AgentTool<typeof selectElementSc
 											// Ignore errors
 										});
 									reject(new Error("Aborted"));
-								});
+								};
+								signal.addEventListener("abort", onAbort, { once: true });
 							}
 						});
-						results = await Promise.race([executePromise, abortPromise]);
+						try {
+							results = await Promise.race([executePromise, abortPromise]);
+						} finally {
+							if (onAbort) {
+								signal.removeEventListener("abort", onAbort);
+							}
+						}
 					} else {
 						results = await executePromise;
 					}
@@ -803,7 +769,8 @@ export const selectElementRenderer: ToolRenderer<SelectElementParams, SelectElem
 
 		// Error state (aborted or failed)
 		if (result?.isError) {
-			const message = params?.message || "Click an element to select it";
+			const errorText = result.content.find((c) => c.type === "text")?.text;
+			const message = errorText || params?.message || "Element selection failed";
 			return {
 				content: renderHeader(state, MousePointer2, message),
 				isCustom: false,

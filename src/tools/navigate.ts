@@ -14,11 +14,11 @@ import type { SkillDisclosure } from "../utils/format-skills.js";
 import "../utils/i18n-extension.js";
 import { browserTarget, type TargetTab } from "./browser-target.js";
 
-// Track tool-initiated navigations to filter out duplicate navigation messages
-let isNavigating = false;
+// Track tool-initiated navigations (reentrant counter) to filter out duplicate navigation messages
+let activeNavigations = 0;
 
 export function isToolNavigating(): boolean {
-	return isNavigating;
+	return activeNavigations > 0;
 }
 
 // ============================================================================
@@ -105,7 +105,9 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 			throw new Error("Artifact viewers cannot be used as browser targets.");
 		}
 
-		isNavigating = true;
+		activeNavigations++;
+		const previousTabId = browserTarget.tabId;
+		let openedTabId: number | undefined;
 		try {
 			let tab: TargetTab;
 			let description: string;
@@ -114,6 +116,7 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 				description = "Selected working tab";
 			} else if (action.newTab) {
 				tab = await this.openTab();
+				openedTabId = tab.id;
 				description = "Opened tab";
 			} else {
 				tab = await browserTarget.select();
@@ -122,7 +125,17 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 
 			let finalUrl = tab.url;
 			if (action.kind === "navigate") {
-				finalUrl = await this.navigateToUrl(tab.id, action.url, signal);
+				try {
+					finalUrl = await this.navigateToUrl(tab.id, action.url, signal);
+				} catch (error) {
+					if (openedTabId !== undefined) {
+						await chrome.tabs.remove(openedTabId).catch(() => {});
+						if (previousTabId !== undefined) {
+							await browserTarget.select(previousTabId).catch(() => {});
+						}
+					}
+					throw error;
+				}
 				tab = await browserTarget.get(tab.id);
 			}
 
@@ -140,7 +153,7 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 			const output = `${description} ${tab.id}${finalUrl ? `: ${finalUrl}` : ""}\n\n${skillsOutput}`;
 			return { content: [{ type: "text", text: output }], details };
 		} finally {
-			isNavigating = false;
+			activeNavigations = Math.max(0, activeNavigations - 1);
 		}
 	}
 
@@ -150,6 +163,7 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 			const cleanup = () => {
 				clearTimeout(timeout);
 				chrome.webNavigation.onDOMContentLoaded.removeListener(loaded);
+				chrome.webNavigation.onReferenceFragmentUpdated?.removeListener(loaded);
 				chrome.webNavigation.onErrorOccurred.removeListener(failed);
 				chrome.tabs.onRemoved.removeListener(closed);
 				signal?.removeEventListener("abort", aborted);
@@ -166,8 +180,10 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 				resolve(event.url);
 			};
 			const failed = (event: chrome.webNavigation.WebNavigationFramedErrorCallbackDetails) => {
-				if (event.tabId === tabId && event.frameId === 0)
-					fail(new Error(`Navigation failed in tab ${tabId}: ${event.error}`));
+				if (event.tabId !== tabId || event.frameId !== 0) return;
+				// Ignore superseded prior navigations (redirects, in-flight loads, or initial about:blank).
+				if (event.error === "net::ERR_ABORTED") return;
+				fail(new Error(`Navigation failed in tab ${tabId}: ${event.error}`));
 			};
 			const closed = (closedId: number) => {
 				if (closedId === tabId) fail(new Error(`Target tab ${tabId} was closed during navigation`));
@@ -178,6 +194,7 @@ export class NavigateTool implements AgentTool<typeof navigateSchema, NavigateRe
 				30_000,
 			);
 			chrome.webNavigation.onDOMContentLoaded.addListener(loaded);
+			chrome.webNavigation.onReferenceFragmentUpdated?.addListener(loaded);
 			chrome.webNavigation.onErrorOccurred.addListener(failed);
 			chrome.tabs.onRemoved.addListener(closed);
 			signal?.addEventListener("abort", aborted, { once: true });
@@ -289,7 +306,8 @@ export const navigateRenderer: ToolRenderer<NavigateParams, NavigateResult> = {
 
 			// Handle navigation/switch results
 			const { finalUrl, title, favicon, skills } = result.details;
-			if (finalUrl && title) {
+			if (finalUrl) {
+				const displayTitle = title || finalUrl;
 				const faviconUrl = favicon || getFallbackFavicon(finalUrl);
 
 				return {
@@ -301,7 +319,7 @@ export const navigateRenderer: ToolRenderer<NavigateParams, NavigateResult> = {
 								title="${i18n("Click to open")}: ${finalUrl}"
 							>
 								<img src="${faviconUrl}" alt="" class="w-4 h-4 flex-shrink-0" />
-								<span class="truncate font-medium">${title}</span>
+								<span class="truncate font-medium">${displayTitle}</span>
 							</button>
 							${
 								skills.length > 0

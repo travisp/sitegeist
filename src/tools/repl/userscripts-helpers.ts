@@ -228,8 +228,8 @@ async function wrapperFunction() {
 		cleanup();
 		return {
 			success: false,
-			error: error.message,
-			stack: error.stack,
+			error: error instanceof Error ? error.message : String(error),
+			stack: error instanceof Error ? error.stack : undefined,
 		};
 	}
 }
@@ -277,16 +277,16 @@ export function buildWrapperCode(
 		providerInjections += `\n// Skills auto-injected for domain\n${skillLibrary}\n`;
 	}
 
-	// Inject everything at the marker (providers + skills)
-	// Replace the string literal marker with our injections
-	code = code.replace(/"__INJECT_PROVIDERS_HERE__";/, providerInjections);
+	// Inject everything at the marker (providers + skills).
+	// Use replacer callbacks so $ patterns ($$, $&, $') in code/args/skills are preserved literally.
+	code = code.replace(/"__INJECT_PROVIDERS_HERE__";/, () => providerInjections);
 
 	// Even zero-argument functions use the same execution path.
 	const wrappedUserCode = `async () => {
 		const func = ${userCode};
 		return func(...${JSON.stringify(args)});
 	}`;
-	code = code.replace(/USER_CODE_PLACEHOLDER/, wrappedUserCode);
+	code = code.replace(/USER_CODE_PLACEHOLDER/, () => wrappedUserCode);
 
 	// Call the function immediately
 	return `${code}()`;

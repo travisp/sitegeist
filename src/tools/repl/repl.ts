@@ -60,7 +60,7 @@ async function executeJavaScript(
 
 	// Remember the injection tab: navigation can change the target before cleanup.
 	let overlayTabId: number | undefined;
-	if (code.includes("browserjs(")) {
+	if (/\bbrowserjs(?:\s*\(|\.(?:frames|inFrame)\s*\()/.test(code)) {
 		overlayTabId = (await browserTarget.get()).id;
 		await injectOverlay(overlayTabId, taskName);
 	}
@@ -277,8 +277,10 @@ export const javascriptReplRenderer: ToolRenderer<ReplParams, ReplToolResult> = 
 
 				if (isTextBased && f.contentBase64) {
 					try {
-						extractedText = atob(f.contentBase64);
-					} catch (e) {
+						const binary = atob(f.contentBase64);
+						const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+						extractedText = new TextDecoder().decode(bytes);
+					} catch (_e) {
 						console.warn("Failed to decode base64 content for", f.fileName);
 					}
 				}

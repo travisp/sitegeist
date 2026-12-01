@@ -30,12 +30,18 @@ export class SidepanelPort {
 	private connection?: SidepanelConnection;
 	private windowId?: number;
 	private readonly pending = new Map<string, PendingRequest>();
+	private reconnectHandler?: () => void;
+	private reconnectTimer?: ReturnType<typeof setTimeout>;
 
 	constructor(private readonly connectPort: (name: string) => SidepanelConnection) {}
 
 	initialize(windowId: number): void {
 		this.windowId = windowId;
 		this.connect();
+	}
+
+	setReconnectHandler(handler?: () => void): void {
+		this.reconnectHandler = handler;
 	}
 
 	isConnected(): boolean {
@@ -58,8 +64,32 @@ export class SidepanelPort {
 		}
 	}
 
+	private rejectPendingFor(connection: SidepanelConnection, reason: string): void {
+		for (const request of [...this.pending.values()]) {
+			if (request.connection === connection) request.reject(new Error(reason));
+		}
+	}
+
+	private scheduleReconnect(): void {
+		if (!this.reconnectHandler || this.reconnectTimer !== undefined || this.windowId === undefined) return;
+		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = undefined;
+			if (this.connection !== undefined || this.windowId === undefined) return;
+			try {
+				this.connect();
+				this.reconnectHandler?.();
+			} catch (error) {
+				console.warn("[Port] Auto-reconnect failed:", error);
+			}
+		}, 100);
+	}
+
 	private connect(): SidepanelConnection {
 		if (this.windowId === undefined) throw new Error("[Port] Window ID not initialized");
+		if (this.reconnectTimer !== undefined) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = undefined;
+		}
 		const connection = this.connectPort(`sidepanel:${this.windowId}`);
 		this.connection = connection;
 		connection.onMessage.addListener((message) => {
@@ -72,10 +102,10 @@ export class SidepanelPort {
 			}
 		});
 		connection.onDisconnect.addListener(() => {
-			if (this.connection === connection) this.connection = undefined;
-			for (const request of this.pending.values()) {
-				if (request.connection === connection) request.reject(new Error("[Port] Connection disconnected"));
-			}
+			const wasCurrent = this.connection === connection;
+			if (wasCurrent) this.connection = undefined;
+			this.rejectPendingFor(connection, "[Port] Connection disconnected");
+			if (wasCurrent) this.scheduleReconnect();
 		});
 		return connection;
 	}
@@ -108,8 +138,11 @@ export class SidepanelPort {
 			try {
 				connection.postMessage({ ...message, requestId });
 			} catch (error) {
-				fail(error instanceof Error ? error : new Error(String(error)));
+				const reason = error instanceof Error ? error.message : String(error);
+				fail(error instanceof Error ? error : new Error(reason));
 				if (this.connection === connection) this.connection = undefined;
+				// Local disconnect() does not fire local onDisconnect in Chrome, so reject siblings explicitly.
+				this.rejectPendingFor(connection, `[Port] Connection failed: ${reason}`);
 				connection.disconnect();
 			}
 		});

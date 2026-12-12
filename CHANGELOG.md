@@ -4,6 +4,7 @@
 
 ### Added
 
+- Expanded attachment support to accept CSV, TSV, JSONL, Markdown/MDX, SVG, SQL, shell/source/config files, and arbitrary valid UTF-8 text files (including extensionless files like `Makefile` and `Dockerfile`).
 - Added `browserjs.frames()` for frame discovery and `browserjs.inFrame()` for targeted iframe DOM automation, including cross-origin frames permitted by Chrome.
 - Added live artifact viewer tabs that can move between windows, reuse existing viewers, and load saved files without starting another agent. HTML app updates require an explicit reload.
 

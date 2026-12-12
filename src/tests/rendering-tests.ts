@@ -132,6 +132,36 @@ export const renderingTests: BrowserTest[] = [
 		},
 	},
 	{
+		name: "CSV, TSV, code/config, and generic UTF-8 text attachments load while binary files are rejected",
+		async run() {
+			// Browsers on Windows/macOS often tag .csv files as application/vnd.ms-excel.
+			const csvFile = new File(["name,amount\nAlice,42\n"], "report.csv", { type: "application/vnd.ms-excel" });
+			const csv = await loadAttachment(csvFile);
+			equal(csv.type, "document", "CSV loads as document");
+			equal(csv.mimeType, "text/csv", "CSV keeps text/csv mime type instead of Excel");
+			equal(csv.extractedText, "name,amount\nAlice,42\n", "CSV text preserved verbatim");
+
+			const tsv = await loadAttachment(new File(["a\tb\n1\t2\n"], "data.tsv", { type: "" }));
+			equal(tsv.mimeType, "text/tab-separated-values", "TSV mime type resolved");
+			equal(tsv.extractedText, "a\tb\n1\t2\n", "TSV text extracted");
+
+			const toml = await loadAttachment(new File(["[tool]\nname = 'sitegeist'\n"], "config.toml", { type: "" }));
+			equal(toml.extractedText, "[tool]\nname = 'sitegeist'\n", "TOML text extracted");
+
+			const makefile = await loadAttachment(new File(["build:\n\techo ok\n"], "Makefile", { type: "" }));
+			equal(makefile.mimeType, "text/plain", "extensionless UTF-8 file accepted as text/plain");
+			equal(makefile.extractedText, "build:\n\techo ok\n", "extensionless UTF-8 text extracted");
+
+			let binaryError: unknown;
+			try {
+				await loadAttachment(new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff])], "archive.bin"));
+			} catch (error) {
+				binaryError = error;
+			}
+			assert(String(binaryError).includes("Unsupported file type"), "binary files remain rejected");
+		},
+	},
+	{
 		name: "Markdown renders links, tables, code, escaped HTML, and inline/display math",
 		async run() {
 			const markdown = new MarkdownBlock();
